@@ -1,5 +1,5 @@
 // Prepara cada foto en el teléfono: la endereza, le quita la ubicación y revisa nitidez y QR.
-const AREA = 11.5e6; // el lienzo de Safari admite unos 16 millones de píxeles
+const AREA = 16e6; // el lienzo de Safari admite hasta 16.7 millones de píxeles; con menos se pierden los QR de recibos largos
 ZXingWASM.prepareZXingModule({ overrides: { locateFile: () => new URL('lib/zxing_reader.wasm', import.meta.url).href } });
 
 function lienzo(img, e) {
@@ -20,16 +20,22 @@ export function nitidez(img) {
   }
   return s2 / n - (s / n) ** 2;
 }
+/** Emisor y e-NCF del QR de la DGII; vacío si es otro QR. Sirve para saber si dos fotos son de la misma factura. */
+export function claveQR(texto) {
+  if (!/^https:\/\/(ecf|fc)\.dgii\.gov\.do\//i.test(texto)) return '';
+  const q = {}; new URL(texto).searchParams.forEach((v, k) => { q[k.toLowerCase()] = v.trim().toUpperCase(); });
+  return q.rncemisor && q.encf ? q.rncemisor + '|' + q.encf : '';
+}
 export const BORROSA = 120; // las fotos nítidas de octubre dan más de 1,400; las desenfocadas, menos de 25
 export async function preparar(archivo) {
   const img = await createImageBitmap(archivo, { imageOrientation: 'from-image' });
   const { c, x } = lienzo(img, Math.min(1, Math.sqrt(AREA / (img.width * img.height)))), borrosa = nitidez(img) < BORROSA;
   const blob = await new Promise(ok => c.toBlob(ok, 'image/jpeg', .9));
-  let qr = false;
+  let claves = [];
   try {
-    const r = await ZXingWASM.readBarcodes(x.getImageData(0, 0, c.width, c.height), { formats: ['QRCode'], tryHarder: true, maxNumberOfSymbols: 3 });
-    qr = r.some(q => /^https:\/\/(ecf|fc)\.dgii\.gov\.do\//i.test(q.text));
+    const r = await ZXingWASM.readBarcodes(x.getImageData(0, 0, c.width, c.height), { formats: ['QRCode'], tryHarder: true, maxNumberOfSymbols: 8 });
+    claves = [...new Set(r.map(q => claveQR(q.text)).filter(Boolean))];
   } catch (_) { /* sin lector, la Mac lo intenta después */ }
   img.close(); c.width = 0; // Safari tarda en liberar la memoria de los lienzos
-  return { datos: await blob.arrayBuffer(), borrosa, qr };
+  return { datos: await blob.arrayBuffer(), borrosa, claves };
 }

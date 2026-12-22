@@ -102,40 +102,102 @@ function vistaAvisos() {
 }
 
 // ---------- Nueva factura ----------
+// El borrador es una lista de facturas. Cada foto entra como factura aparte: unirlas es siempre una decisión explícita.
+const MAX_FOTOS = 12, MAX_FACTURAS = 20;
+const vacio = () => ({ modo: 'nueva', comun: '', facturas: [] });
+const factura = (fotos, mas) => ({ id: id(), nota: '', fotos, ...mas });
+const clavesDe = f => [...new Set(f.fotos.flatMap(x => x.claves || []))];
 let relojNota;
-async function guardarBorrador() { if (borrador.fotos.length || borrador.nota || borrador.envio) await local.guardar({ ...borrador, id: 'borrador' }); else await local.borrar('borrador'); }
-async function agregar(archivos) {
-  for (const a of archivos) {
-    if (borrador.fotos.length >= 12) { decir('El máximo es 12 fotos por factura.'); break; }
-    decir('Revisando la foto…');
-    try { borrador.fotos.push({ id: id(), ...await preparar(a) }); await guardarBorrador(); }
-    catch (_) { decir('No se pudo abrir esa foto. Toma otra.'); continue; }
-    $aviso.className = ''; pintar();
-  }
+async function guardarBorrador() { clearTimeout(relojNota); if (borrador.facturas.length) await local.guardar({ ...borrador, id: 'borrador' }); else await local.borrar('borrador'); }
+const cambio = () => { guardarBorrador(); pintar(); };
+/** Convierte los borradores de la versión anterior, que eran una sola factura. */
+function leerBorrador(b) {
+  if (!b) return vacio();
+  if (b.facturas) return b;
+  return b.fotos?.length ? { ...vacio(), modo: b.envio ? 'corregir' : 'nueva', razon: b.razon, facturas: [factura(b.fotos, { nota: b.nota || '', envio: b.envio })] } : vacio();
 }
-function botonFoto(texto, clase, extra) {
-  const i = h('input', { type: 'file', accept: 'image/*', 'aria-label': texto, ...extra, onchange: async () => { const f = [...i.files]; i.value = ''; await agregar(f); } });
+/** Dónde va una foto nueva: con la que tenga el mismo QR, con la factura indicada, o en una propia. */
+function colocar(foto, destino) {
+  const b = borrador, igual = foto.claves?.length === 1 && b.facturas.find(f => clavesDe(f).includes(foto.claves[0]));
+  if (igual && igual !== destino) { igual.fotos.push(foto); return 'Esa foto es de una factura que ya estaba en la lista. Las uní.'; }
+  if (destino && (!foto.claves?.length || !clavesDe(destino).length || clavesDe(destino).includes(foto.claves[0]))) { destino.fotos.push(foto); return ''; }
+  b.facturas.push(factura([foto], { nota: b.comun }));
+  return destino ? 'Esa foto tiene el QR de otra factura. La puse aparte.' : '';
+}
+async function agregar(archivos, destino) {
+  let dicho = '';
+  for (const [i, a] of archivos.entries()) {
+    if (destino ? destino.fotos.length >= MAX_FOTOS : borrador.facturas.length >= MAX_FACTURAS) { dicho = destino ? `El máximo es ${MAX_FOTOS} fotos por factura.` : `Envía estas ${MAX_FACTURAS} y sigue con las demás.`; break; }
+    decir(archivos.length > 1 ? `Revisando la foto ${i + 1} de ${archivos.length}…` : 'Revisando la foto…');
+    try { dicho = colocar({ id: id(), ...await preparar(a) }, destino) || dicho; await guardarBorrador(); }
+    catch (_) { dicho = 'No se pudo abrir una de las fotos. Tómala otra vez.'; continue; }
+    pintar();
+  }
+  if (dicho) decir(dicho); else $aviso.className = '';
+}
+function botonFoto(texto, clase, extra, destino) {
+  const i = h('input', { type: 'file', accept: 'image/*', 'aria-label': texto, ...extra, onchange: async () => { const f = [...i.files]; i.value = ''; await agregar(f, destino); } });
   return h('div', { class: 'boton archivo ' + clase }, texto, i);
 }
+const traer = async (envio, foto) => Uint8Array.from(atob((await api('ver', { envio, foto })).base64), c => c.charCodeAt(0)).buffer;
+/** Trae al teléfono las fotos de una factura ya enviada y pone cada una aparte. */
+async function separarEnviada(x) {
+  if (borrador.facturas.length && !confirm('Tienes facturas sin enviar. ¿Descartarlas y separar esta?')) return;
+  const b = vacio(); b.modo = 'separar';
+  for (const [i, f] of x.fotos.entries()) {
+    decir(`Trayendo la foto ${i + 1} de ${x.fotos.length}…`);
+    const datos = await traer(x.id, f);
+    const foto = { ...await preparar(new Blob([datos], { type: 'image/jpeg' })), datos };
+    const igual = foto.claves.length === 1 && b.facturas.find(y => clavesDe(y).includes(foto.claves[0]));
+    if (igual) igual.fotos.push({ id: id(), ...foto }); else b.facturas.push(factura([{ id: id(), ...foto }], { nota: x.nota || '' }));
+    // La primera sigue siendo el mismo envío si aún espera corrección; las demás son nuevas.
+    if (x.estado === FOTO && (!i || igual?.envio)) { const g = igual || b.facturas[0]; g.envio = x.id; Object.assign(g.fotos.at(-1), { id: f, subida: true }); }
+  }
+  borrador = b; await guardarBorrador(); $aviso.className = ''; ir('nueva');
+}
 async function enviar() {
-  const b = borrador; clearTimeout(relojNota);
-  await local.guardar({ id: b.envio || id(), nota: b.nota, creado: new Date().toISOString(), fotos: b.fotos });
-  await local.borrar('borrador'); borrador = { fotos: [], nota: '' };
-  ir('mias'); decir('Guardada. Puedes seguir con la próxima.'); subirCola();
+  const b = borrador, mal = b.facturas.findIndex(f => clavesDe(f).length > 1);
+  if (mal >= 0) throw new Error(b.facturas[mal].fotos.length > 1 ? `En la factura ${mal + 1} hay fotos de facturas distintas. Sepáralas para enviar.` : `En la foto de la factura ${mal + 1} hay varias facturas. Toma una foto de cada una.`);
+  const n = b.facturas.length, creado = new Date().toISOString();
+  for (const f of b.facturas) await local.guardar({ id: f.envio || f.id, nota: f.nota.trim(), creado, fotos: f.fotos }); // mismo id si se repite: no se duplica
+  borrador = vacio(); await guardarBorrador();
+  ir('mias'); decir(n > 1 ? `Guardadas las ${n}. Puedes seguir con otras.` : 'Guardada. Puedes seguir con la próxima.'); subirCola();
 }
 function vistaNueva() {
-  const b = borrador, n = b.fotos.length, propias = b.fotos.filter(f => f.datos), mover = (i, d) => { [b.fotos[i], b.fotos[i + d]] = [b.fotos[i + d], b.fotos[i]]; guardarBorrador(); pintar(); };
-  const foto = (f, i) => h('div', { class: 'foto' }, f.datos ? h('img', { src: url(f.datos), alt: 'Foto ' + (i + 1) }) : imagen(b.envio, f.id, 'Foto ' + (i + 1)),
-    h('div', null, h('b', null, `Foto ${i + 1} de ${n}`), !f.datos ? h('span', { class: 'chico' }, 'Enviada antes') : f.borrosa ? h('span', { class: 'alerta' }, 'Se ve borrosa. Mejor tómala otra vez.') : f.qr ? h('span', { class: 'bien' }, 'QR leído') : h('span', { class: 'chico' }, 'Nítida'),
-      h('div', { class: 'botones' }, i > 0 && h('button', { 'aria-label': 'Subir', onclick: () => mover(i, -1) }, '↑'), i < n - 1 && h('button', { 'aria-label': 'Bajar', onclick: () => mover(i, 1) }, '↓'),
-        h('button', { class: 'quitar', onclick: () => { b.fotos.splice(i, 1); guardarBorrador(); pintar(); } }, 'Quitar'))));
-  return [h('h1', null, b.envio ? 'Corregir factura' : 'Nueva factura'), h('p', { class: 'sub' }, b.razon || 'Una factura a la vez. Si es larga, tómala por partes de arriba hacia abajo.'),
-    h('div', { class: 'recibo' }, n ? b.fotos.map(foto) : h('p', { class: 'vacio' }, 'Que se vean completos el RNC, el NCF, el total y el código QR.')),
-    propias.length > 0 && !b.fotos.some(f => f.qr) && h('p', { class: 'alerta' }, 'No se detecta el QR de la DGII. Si la factura lo trae, agrégale una foto de cerca.'),
-    h('div', { class: 'fila' }, botonFoto(n ? 'Otra foto' : 'Tomar foto', n ? '' : 'fuerte', { capture: 'environment' }), botonFoto('Elegir fotos', '', { multiple: true })),
-    n > 0 && [h('label', { class: 'campo sep' }, '¿Para qué fue? (opcional)', h('input', { value: b.nota, maxlength: 300, placeholder: 'Ej.: decoración para un evento', oninput: e => { b.nota = e.target.value; clearTimeout(relojNota); relojNota = setTimeout(guardarBorrador, 400); } })),
-      h('button', { class: 'fuerte', onclick: accion(enviar) }, 'Enviar factura')],
-    (b.envio || n > 0) && h('button', { class: 'texto', onclick: async () => { borrador = { fotos: [], nota: '' }; await local.borrar('borrador'); ir(b.envio ? 'mias' : 'nueva'); } }, b.envio ? 'Cancelar' : 'Empezar de nuevo')];
+  const b = borrador, fs = b.facturas, n = fs.length, corregir = b.modo === 'corregir' && n === 1, notas = [];
+  const estado = f => !f.datos ? h('span', { class: 'chico' }, 'Enviada antes') : f.borrosa ? h('span', { class: 'alerta' }, 'Se ve borrosa. Mejor tómala otra vez.')
+    : f.claves?.length > 1 ? h('span', { class: 'alerta' }, `Hay ${f.claves.length} facturas en esta foto. Toma una foto de cada una.`) : f.claves?.length || f.qr ? h('span', { class: 'bien' }, 'QR leído') : h('span', { class: 'chico' }, 'Nítida');
+  const tarjetaFactura = (f, i) => {
+    const m = f.fotos.length, mover = (k, d) => { [f.fotos[k], f.fotos[k + d]] = [f.fotos[k + d], f.fotos[k]]; cambio(); };
+    const foto = (x, k) => h('div', { class: 'foto' }, x.datos ? h('img', { src: url(x.datos), alt: `Factura ${i + 1}, foto ${k + 1}` }) : imagen(f.envio, x.id, 'Foto ' + (k + 1)),
+      h('div', null, h('b', null, m > 1 ? `Foto ${k + 1} de ${m}` : n > 1 ? `Factura ${i + 1}` : 'Factura'), estado(x),
+        h('div', { class: 'botones' }, k > 0 && h('button', { 'aria-label': 'Subir', onclick: () => mover(k, -1) }, '↑'), k < m - 1 && h('button', { 'aria-label': 'Bajar', onclick: () => mover(k, 1) }, '↓'),
+          h('button', { class: 'quitar', onclick: () => { f.fotos.splice(k, 1); if (!f.fotos.length) fs.splice(i, 1); cambio(); } }, 'Quitar'))));
+    const nota = h('input', { value: f.nota, maxlength: 300, placeholder: 'Ej.: decoración para un evento', 'data-nota': '', oninput: e => { f.nota = e.target.value; f.propia = !!f.nota; clearTimeout(relojNota); relojNota = setTimeout(guardarBorrador, 400); } });
+    notas.push([f, nota]);
+    return h('div', { class: 'recibo' }, m > 1 && n > 1 && h('b', { class: 'cab' }, `Factura ${i + 1}`), f.fotos.map(foto),
+      clavesDe(f).length > 1 && m > 1 && h('p', { class: 'alerta' }, 'Estas fotos tienen QR de facturas distintas. Sepáralas para enviar.'),
+      h('label', { class: 'campo' }, 'Concepto: ¿para qué fue? (opcional)', nota),
+      h('div', { class: 'acciones' }, !corregir && botonFoto('Agregar otra parte', 'enlace', { capture: 'environment' }, f),
+        !corregir && i > 0 && m === 1 && h('button', { class: 'texto', onclick: () => {
+          if (new Set([...clavesDe(fs[i - 1]), ...clavesDe(f)]).size > 1) return decir('No se pueden unir: tienen QR de facturas distintas.');
+          fs[i - 1].fotos.push(...f.fotos); fs[i - 1].nota ||= f.nota; fs.splice(i, 1); cambio();
+        } }, 'Unir con la anterior'),
+        m > 1 && h('button', { class: 'texto', onclick: accion(async () => {
+          const resto = []; // las ya enviadas pertenecen a otro envío: se copian con identidad nueva
+          for (const x of f.fotos.slice(1)) resto.push(factura([x.subida ? { ...x, datos: x.datos || await traer(f.envio, x.id), id: id(), subida: false } : x], { nota: f.nota, propia: f.propia }));
+          f.fotos.splice(1); fs.splice(i + 1, 0, ...resto); b.modo = 'separar'; cambio();
+        }) }, 'Separar en facturas distintas')));
+  };
+  const comun = n > 1 && h('label', { class: 'campo' }, 'Mismo concepto para todas (opcional)', h('input', { value: b.comun, maxlength: 300, placeholder: 'Se copia en las que no hayas escrito', 'data-comun': '', oninput: e => {
+    b.comun = e.target.value; notas.forEach(([f, c]) => { if (!f.propia) { f.nota = b.comun; c.value = b.comun; } }); clearTimeout(relojNota); relojNota = setTimeout(guardarBorrador, 400); } }));
+  return [h('h1', null, corregir ? 'Corregir factura' : b.modo === 'separar' ? 'Separar facturas' : n > 1 ? `${n} facturas` : 'Nueva factura'),
+    h('p', { class: 'sub' }, corregir && b.razon || (b.modo === 'separar' ? 'Cada foto quedó como una factura. Une las que sean de la misma y quita las que sobren.' : 'Cada foto es una factura. Si una es larga, agrégale sus otras partes.')),
+    comun, n ? fs.map(tarjetaFactura) : h('div', { class: 'recibo' }, h('p', { class: 'vacio' }, 'Que se vean completos el RNC, el NCF, el total y el código QR.')),
+    !corregir && h('div', { class: 'fila' }, botonFoto(n ? 'Otra factura' : 'Tomar foto', n ? '' : 'fuerte', { capture: 'environment' }), botonFoto('Elegir fotos', '', { multiple: true })),
+    corregir && h('div', { class: 'fila' }, botonFoto('Tomar otra foto', '', { capture: 'environment' }, fs[0]), botonFoto('Elegir fotos', '', { multiple: true }, fs[0])),
+    n > 0 && h('button', { class: 'fuerte sep', onclick: accion(enviar) }, n > 1 ? `Enviar ${n} facturas` : 'Enviar factura'),
+    n > 0 && h('button', { class: 'texto', onclick: async () => { if (n > 1 && !confirm(`¿Quitar las ${n} facturas sin enviar?`)) return; const v = b.modo === 'nueva' ? 'nueva' : 'mias'; borrador = vacio(); await guardarBorrador(); ir(v); } }, b.modo === 'nueva' ? 'Empezar de nuevo' : 'Cancelar')];
 }
 
 // ---------- Mis facturas ----------
@@ -143,7 +205,7 @@ const color = e => (e === 'Registrada' ? 'ok' : [FOTO, 'En revisión'].includes(
 const sello = e => h('span', { class: 'sello ' + color(e) }, e);
 function tarjeta(x, clic) {
   return h('button', { class: 'tarjeta', onclick: clic }, h('div', { class: 'arriba' }, h('b', null, x.empresa || 'Subida el ' + fecha(x.creado)), h('span', { class: 'monto' }, monto(x.total))),
-    h('div', { class: 'chico' }, [x.fecha ? fecha(x.fecha) : PENDIENTES.includes(x.estado) && 'La fecha de la factura aparece al validarla', x.por && 'La subió ' + x.por].filter(Boolean).join(' · ')), sello(x.estado), x.razon && h('p', { class: 'razon' }, x.razon));
+    h('div', { class: 'chico' }, [x.fecha ? fecha(x.fecha) : PENDIENTES.includes(x.estado) && 'La fecha de la factura aparece al validarla', !x.empresa && x.nota, x.por && 'La subió ' + x.por].filter(Boolean).join(' · ')), sello(x.estado), x.razon && h('p', { class: 'razon' }, x.razon));
 }
 function vistaMias() {
   const m = datos?.mias || [], atender = m.filter(x => x.estado === FOTO), resto = m.filter(x => x.estado !== FOTO), espera = m.some(x => PENDIENTES.includes(x.estado));
@@ -152,7 +214,7 @@ function vistaMias() {
     puedeAvisar() && datos && !datos.avisos && h('div', { class: 'nota' }, h('p', null, 'Los avisos están apagados en este teléfono.'), h('button', { class: 'borde', onclick: accion(async () => { await activarAvisos(); pintar(); }) }, 'Activar avisos')),
     dormida && h('div', { class: 'nota' }, h('p', null, 'La Mac que valida no está conectada' + (datos.mac ? '. Última vez: ' + cuando(datos.mac) : '') + '. Tus facturas están guardadas y se procesan cuando despierte.')),
     atender.length > 0 && [h('h2', null, 'Necesitan otra foto'), atender.filter(x => !enCola.some(y => y.id === x.id)).map(x => tarjeta(x, () => ir('detalle', { id: x.id })))],
-    locales.map(x => h('div', { class: 'tarjeta' }, h('b', null, 'Guardada el ' + fecha(x.creado)), h('div', null, sello(x.error ? 'Sin subir' : 'Subiendo')),
+    locales.map(x => h('div', { class: 'tarjeta' }, h('b', null, 'Guardada el ' + fecha(x.creado)), x.nota && h('div', { class: 'chico' }, x.nota), h('div', null, sello(x.error ? 'Sin subir' : 'Subiendo')),
       x.error && [h('p', { class: 'razon' }, x.error), h('div', { class: 'fila sep' }, h('button', { class: 'borde', onclick: accion(async () => { delete x.error; await local.guardar(x); subirCola(); }) }, 'Reintentar'),
         h('button', { class: 'borde peligro', onclick: accion(async () => { if (confirm('¿Borrar estas fotos del teléfono?')) { await local.borrar(x.id); await refrescar(); } }) }, 'Borrar'))])),
     resto.length > 0 && atender.length > 0 && h('h2', null, 'Las demás'), resto.map(x => tarjeta(x, () => ir('detalle', { id: x.id }))),
@@ -177,11 +239,13 @@ const visor = x => h('div', { class: 'visor' }, x.fotos.map((f, i) => h('button'
 function vistaDetalle() {
   const x = datos?.mias.find(y => y.id === ruta.id);
   if (!x) return [h('h1', null, 'Factura'), h('p', { class: 'sub' }, datos ? 'No se encuentra esa factura.' : 'Cargando…'), h('button', { class: 'texto', onclick: () => ir('mias') }, 'Ver mis facturas')];
+  const mezcla = /comprobantes distintos/.test(x.razon);
   return [h('button', { class: 'texto', onclick: () => ir('mias') }, '‹ Mis facturas'), h('h1', null, x.empresa || 'Factura'), h('p', null, sello(x.estado)), x.razon && h('div', { class: 'nota' }, h('p', null, x.razon)),
-    x.estado === FOTO && h('button', { class: 'fuerte aparte', onclick: accion(async () => {
-      if (borrador.fotos.length && borrador.envio !== x.id && !confirm('Tienes otra factura sin enviar. ¿Descartarla y corregir esta?')) return;
-      borrador = { envio: x.id, razon: x.razon, nota: x.nota, fotos: x.fotos.map(f => ({ id: f, subida: true })) }; await guardarBorrador(); ir('nueva');
+    x.estado === FOTO && !(mezcla && x.fotos.length > 1) && h('button', { class: 'fuerte aparte', onclick: accion(async () => {
+      if (borrador.facturas.length && borrador.facturas[0].envio !== x.id && !confirm('Tienes facturas sin enviar. ¿Descartarlas y corregir esta?')) return;
+      borrador = { ...vacio(), modo: 'corregir', razon: x.razon, facturas: [factura(x.fotos.map(f => ({ id: f, subida: true })), { nota: x.nota || '', envio: x.id })] }; await guardarBorrador(); ir('nueva');
     }) }, 'Tomar otra foto'),
+    x.fotos.length > 1 && [...PENDIENTES, 'En revisión'].every(e => e !== x.estado) && h('button', { class: (mezcla ? 'fuerte' : 'borde') + ' aparte', onclick: accion(() => separarEnviada(x)) }, 'Separar en facturas distintas'),
     visor(x), h('div', { class: 'nota' }, h('dl', null, [['Fecha', fecha(x.fecha)], ['NCF', x.ncf], ['Total', monto(x.total)], ['Enviada', cuando(x.creado)], ['Nota', x.nota]].filter(p => p[1]).map(p => [h('dt', null, p[0]), h('dd', null, p[1])])))];
 }
 
@@ -247,7 +311,7 @@ function pintar(auto) {
 }
 function abrir(envio) { if (!envio) return; ir(datos?.revision?.some(x => x.id === envio) ? 'revisar' : 'detalle', { id: envio }); refrescar().then(() => { if (ruta.v === 'detalle' && datos?.revision?.some(x => x.id === envio)) ir('revisar', { id: envio }); }); }
 
-borrador = await local.leer('borrador').catch(() => null) || { fotos: [], nota: '' };
+borrador = leerBorrador(await local.leer('borrador').catch(() => null));
 datos = JSON.parse(localStorage.getItem('lista') || 'null');
 if (!sesion.get()) datos = null;
 addEventListener('sin-sesion', () => { datos = null; quieta = false; pintar(); });

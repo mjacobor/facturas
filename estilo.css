@@ -86,3 +86,11 @@ dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; margin: 0; }
 .ampliada .lamina { height: calc(100% - 82px - env(safe-area-inset-bottom)); overflow: auto; }
 .ampliada img { display: block; width: 100%; } .ampliada img.doble { width: 260%; }
 .ampliada .fuerte { width: calc(100% - 32px); margin: 16px; }
+/* Sin zoom por doble toque; pellizcar sigue disponible para quien lo necesite. */
+html, body, body * { touch-action: manipulation; }
+.recibo .campo { margin: 10px 0 4px; } .recibo .campo input { background: var(--fondo); }
+.recibo .cab { display: block; padding-top: 4px; }
+.recibo .alerta { margin: 8px 0; }
+.acciones { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 16px; }
+.acciones .texto, .acciones .enlace { font-size: 15px; }
+.enlace { background: none; color: var(--sello); min-height: 44px; width: auto; padding: 0 4px; }
