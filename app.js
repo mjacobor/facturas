@@ -22,7 +22,7 @@ function h(tag, atr, ...hijos) {
 let reloj;
 function decir(t) { $aviso.textContent = t; $aviso.className = 'ver'; clearTimeout(reloj); reloj = setTimeout(() => { $aviso.className = ''; }, 4200); }
 const monto = n => (n == null || n === '' ? '' : 'RD$' + Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
-const fecha = iso => { if (!iso) return ''; const [a, m, d] = iso.slice(0, 10).split('-').map(Number); return new Date(a, m - 1, d).toLocaleDateString('es-DO', { day: 'numeric', month: 'short', year: 'numeric' }); };
+const fecha = iso => { if (!iso) return ''; const [a, m, d] = iso.slice(0, 10).split('-').map(Number); return (iso.length > 10 ? new Date(iso) : new Date(a, m - 1, d)).toLocaleDateString('es-DO', { day: 'numeric', month: 'short', year: 'numeric' }); }; // con hora: el día local, no el UTC
 const cuando = iso => { const d = new Date(iso); return (d.toDateString() === new Date().toDateString() ? 'hoy' : 'el ' + d.toLocaleDateString('es-DO', { day: 'numeric', month: 'short' })) + ' a las ' + d.toLocaleTimeString('es-DO', { hour: 'numeric', minute: '2-digit' }); };
 const url = buf => { const u = URL.createObjectURL(new Blob([buf], { type: 'image/jpeg' })); setTimeout(() => URL.revokeObjectURL(u), 6e5); return u; };
 /** Evita toques dobles mientras algo está en curso y muestra el error si falla. */
@@ -78,7 +78,7 @@ function vistaEntrar() {
     if (!c.value.trim()) return decir('Escribe tu código.');
     const r = await api('entrar', { codigo: c.value });
     sesion.set({ sesion: r.sesion, nombre: r.nombre, admin: r.admin });
-    navigator.storage?.persist?.(); quieta = false;
+    navigator.storage?.persist?.(); quieta = false; $aviso.className = '';
     ir(puedeAvisar() && Notification.permission === 'default' ? 'avisos' : 'nueva'); refrescar();
   };
   const b = h('button', { class: 'fuerte', onclick: accion(entrar) }, 'Entrar');
@@ -142,8 +142,8 @@ function vistaNueva() {
 const color = e => (e === 'Registrada' ? 'ok' : [FOTO, 'En revisión'].includes(e) ? 'ojo' : ['Rechazada', 'Duplicada', 'Descartada', 'Sin subir'].includes(e) ? 'mal' : '');
 const sello = e => h('span', { class: 'sello ' + color(e) }, e);
 function tarjeta(x, clic) {
-  return h('button', { class: 'tarjeta', onclick: clic }, h('div', { class: 'arriba' }, h('b', null, x.empresa || 'Factura del ' + fecha(x.creado)), h('span', { class: 'monto' }, monto(x.total))),
-    h('div', { class: 'chico' }, [x.fecha && fecha(x.fecha), x.por && 'La subió ' + x.por].filter(Boolean).join(' · ')), sello(x.estado), x.razon && h('p', { class: 'razon' }, x.razon));
+  return h('button', { class: 'tarjeta', onclick: clic }, h('div', { class: 'arriba' }, h('b', null, x.empresa || 'Subida el ' + fecha(x.creado)), h('span', { class: 'monto' }, monto(x.total))),
+    h('div', { class: 'chico' }, [x.fecha ? fecha(x.fecha) : PENDIENTES.includes(x.estado) && 'La fecha de la factura aparece al validarla', x.por && 'La subió ' + x.por].filter(Boolean).join(' · ')), sello(x.estado), x.razon && h('p', { class: 'razon' }, x.razon));
 }
 function vistaMias() {
   const m = datos?.mias || [], atender = m.filter(x => x.estado === FOTO), resto = m.filter(x => x.estado !== FOTO), espera = m.some(x => PENDIENTES.includes(x.estado));
@@ -152,7 +152,7 @@ function vistaMias() {
     puedeAvisar() && datos && !datos.avisos && h('div', { class: 'nota' }, h('p', null, 'Los avisos están apagados en este teléfono.'), h('button', { class: 'borde', onclick: accion(async () => { await activarAvisos(); pintar(); }) }, 'Activar avisos')),
     dormida && h('div', { class: 'nota' }, h('p', null, 'La Mac que valida no está conectada' + (datos.mac ? '. Última vez: ' + cuando(datos.mac) : '') + '. Tus facturas están guardadas y se procesan cuando despierte.')),
     atender.length > 0 && [h('h2', null, 'Necesitan otra foto'), atender.filter(x => !enCola.some(y => y.id === x.id)).map(x => tarjeta(x, () => ir('detalle', { id: x.id })))],
-    locales.map(x => h('div', { class: 'tarjeta' }, h('b', null, 'Factura del ' + fecha(x.creado)), h('div', null, sello(x.error ? 'Sin subir' : 'Subiendo')),
+    locales.map(x => h('div', { class: 'tarjeta' }, h('b', null, 'Guardada el ' + fecha(x.creado)), h('div', null, sello(x.error ? 'Sin subir' : 'Subiendo')),
       x.error && [h('p', { class: 'razon' }, x.error), h('div', { class: 'fila sep' }, h('button', { class: 'borde', onclick: accion(async () => { delete x.error; await local.guardar(x); subirCola(); }) }, 'Reintentar'),
         h('button', { class: 'borde peligro', onclick: accion(async () => { if (confirm('¿Borrar estas fotos del teléfono?')) { await local.borrar(x.id); await refrescar(); } }) }, 'Borrar'))])),
     resto.length > 0 && atender.length > 0 && h('h2', null, 'Las demás'), resto.map(x => tarjeta(x, () => ir('detalle', { id: x.id }))),
@@ -197,7 +197,7 @@ function vistaRevisar() {
   quieta = true; // no repintar mientras se corrige
   const o = x.datos, c = {}, campo = (k, t, a = {}) => h('label', { class: 'campo' }, t, c[k] = h('input', { value: o[k] ?? '', autocomplete: 'off', ...a })), num = { inputmode: 'decimal' };
   const lista = (t, ops, val) => { const s = h('select', null, ops.map(v => h('option', { value: v }, v || 'Elige una'))); s.value = val; return [s, h('label', { class: 'campo' }, t, s)]; };
-  const cats = datos.categorias || [], [cat, $cat] = lista('Categoría', ['', ...new Set([...cats, o.categoria].filter(Boolean))], o.categoria || ''), [val, $val] = lista('Validación', VALIDACIONES, /no encontrado/i.test(x.razon) ? 'No encontrado' : 'No Validado');
+  const cats = datos.categorias || [], [cat, $cat] = lista('Categoría', ['', ...new Set([...cats, o.categoria].filter(Boolean))], o.categoria || ''), [val, $val] = lista('Validación', VALIDACIONES, /no encontrado/i.test(x.razon) ? 'No encontrado' : /DGII la confirma/.test(x.razon) ? 'Validado' : 'No Validado');
   const razon = h('input', { placeholder: 'Ej.: pide una nueva al proveedor', maxlength: 300 }), nota = h('input', { maxlength: 300, placeholder: 'Se agrega a la columna Notas' });
   const decidir = (decision, mas, dicho) => accion(async () => { await api('decidir', { envio: x.id, decision, ...mas() }); decir(dicho); datos.revision = datos.revision.filter(y => y !== x); ir('revision'); refrescar(); });
   const copiar = t => h('button', { class: 'borde', onclick: accion(async () => { await navigator.clipboard.writeText(t); decir('Copiado: ' + t); }) }, t);
