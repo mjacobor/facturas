@@ -106,3 +106,9 @@ html, body, body * { touch-action: manipulation; }
 .mira { width: min(100%, 60dvh); aspect-ratio: 1; border-radius: var(--r); overflow: hidden; background: #000; outline: 3px solid var(--sello); }
 .mira video { width: 100%; height: 100%; object-fit: cover; display: block; }
 html, body { overflow-x: clip; }
+.icono { width: 48px; min-height: 48px; padding: 0; flex: none; background: none; color: var(--sello); }
+.icono svg { width: 26px; height: 26px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.gira svg { animation: gira .8s linear infinite; } @keyframes gira { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .gira svg { animation: none; } }
+.orden { margin: 24px 0 10px; } .orden h2 { margin: 0; }
+.orden select { max-width: 60%; min-height: 44px; padding: 0 8px; font-size: 16px; font-weight: 600; color: var(--sello); background: var(--papel); border: 1.5px solid var(--linea); border-radius: 10px; }

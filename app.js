@@ -19,10 +19,16 @@ function h(tag, atr, ...hijos) {
   e.append(...hijos.flat(9).filter(x => x != null && x !== false && x !== ''));
   return e;
 }
+function dibujo(d) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('aria-hidden', 'true'); p.setAttribute('d', d); svg.append(p);
+  return svg;
+}
 let reloj;
 function decir(t) { $aviso.textContent = t; $aviso.className = 'ver'; clearTimeout(reloj); reloj = setTimeout(() => { $aviso.className = ''; }, 4200); }
 const monto = n => (n == null || n === '' ? '' : 'RD$' + Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
 const fecha = iso => { if (!iso) return ''; const [a, m, d] = iso.slice(0, 10).split('-').map(Number); return (iso.length > 10 ? new Date(iso) : new Date(a, m - 1, d)).toLocaleDateString('es-DO', { day: 'numeric', month: 'short', year: 'numeric' }); }; // con hora: el día local, no el UTC
+const breve = iso => fecha(iso).replace(new RegExp(`( de)? ${new Date().getFullYear()}$`), ''); // sin el año en curso
 const cuando = iso => { const d = new Date(iso); return (d.toDateString() === new Date().toDateString() ? 'hoy' : 'el ' + d.toLocaleDateString('es-DO', { day: 'numeric', month: 'short' })) + ' a las ' + d.toLocaleTimeString('es-DO', { hour: 'numeric', minute: '2-digit' }); };
 const url = buf => { const u = URL.createObjectURL(new Blob([buf], { type: 'image/jpeg' })); setTimeout(() => URL.revokeObjectURL(u), 6e5); return u; };
 /** Evita toques dobles mientras algo está en curso y muestra el error si falla. */
@@ -65,12 +71,25 @@ async function subirUno(x) {
 async function refrescar() {
   if (!sesion.get()) return;
   enCola = (await local.todos()).filter(x => x.id !== 'borrador');
-  try { datos = await api('lista'); sinRed = false; localStorage.setItem('lista', JSON.stringify(datos)); } catch (e) { if (e.codigo === 'red') sinRed = true; }
+  try {
+    datos = await api('lista'); sinRed = false;
+    const s = sesion.get(); if (s && s.admin !== datos.admin) sesion.set({ ...s, admin: datos.admin }); // los permisos pueden cambiar después de entrar
+    localStorage.setItem('lista', JSON.stringify(datos)); } catch (e) { if (e.codigo === 'red') sinRed = true; }
   if (quieta || ruta.v === 'nueva') pintarBarra(); else pintar(true);
   adelantar();
 }
 async function actualizar() { await subirCola(); await refrescar(); decir(sinRed ? 'No hay conexión. Intenta de nuevo.' : 'Actualizado.'); }
-const titulo = t => h('div', { class: 'titulo' }, h('h1', null, t), h('button', { class: 'texto', onclick: accion(actualizar) }, 'Actualizar'));
+const titulo = t => h('div', { class: 'titulo' }, h('h1', null, t), h('button', { class: 'icono', 'aria-label': 'Actualizar', onclick: accion(async e => { const b = e.currentTarget; b.classList.add('gira'); try { await actualizar(); } finally { b.classList.remove('gira'); } }) }, dibujo('M20 11a8 8 0 1 0-2.3 6.3M20 4v7h-7')));
+// Orden de "Mis facturas": lo elige cada persona y se recuerda en su teléfono.
+const ORDENES = { subida: 'Fecha de subida', factura: 'Fecha de factura' };
+const orden = () => (localStorage.getItem('orden') === 'factura' ? 'factura' : 'subida');
+/** Por fecha de factura, la más reciente primero; las que aún no tienen fecha van arriba. */
+const ordenar = xs => (orden() === 'subida' ? xs : [...xs].sort((a, b) => (b.fecha || '9999').localeCompare(a.fecha || '9999') || b.creado.localeCompare(a.creado)));
+function selectorOrden() {
+  const s = h('select', { 'aria-label': 'Ordenar por', onchange: () => { localStorage.setItem('orden', s.value); s.blur(); pintar(); } }, Object.entries(ORDENES).map(([v, t]) => h('option', { value: v }, t)));
+  s.value = orden();
+  return s;
+}
 
 // ---------- Entrada ----------
 function vistaInstalar() {
@@ -246,7 +265,7 @@ const color = e => (e === 'Registrada' ? 'ok' : [FOTO, 'En revisión'].includes(
 const sello = e => h('span', { class: 'sello ' + color(e) }, e);
 function tarjeta(x, clic) {
   return h('button', { class: 'tarjeta', onclick: clic }, h('div', { class: 'arriba' }, h('b', null, x.empresa || 'Subida el ' + fecha(x.creado)), h('span', { class: 'monto' }, monto(x.total))),
-    h('div', { class: 'chico' }, [x.fecha ? fecha(x.fecha) : PENDIENTES.includes(x.estado) && 'La fecha de la factura aparece al validarla', !x.empresa && x.nota, x.por && 'La subió ' + x.por].filter(Boolean).join(' · ')), sello(x.estado), x.razon && h('p', { class: 'razon' }, x.razon));
+    h('div', { class: 'chico' }, [x.fecha ? 'Factura del ' + breve(x.fecha) : PENDIENTES.includes(x.estado) && 'La fecha de la factura aparece al validarla', x.empresa && 'Subida el ' + breve(x.creado), !x.empresa && x.nota, x.por && 'La subió ' + x.por].filter(Boolean).join(' · ')), sello(x.estado), x.razon && h('p', { class: 'razon' }, x.razon));
 }
 function vistaMias() {
   const m = datos?.mias || [], atender = m.filter(x => x.estado === FOTO), resto = m.filter(x => x.estado !== FOTO), espera = m.some(x => PENDIENTES.includes(x.estado));
@@ -258,7 +277,7 @@ function vistaMias() {
     locales.map(x => h('div', { class: 'tarjeta' }, h('b', null, 'Guardada el ' + fecha(x.creado)), x.nota && h('div', { class: 'chico' }, x.nota), h('div', null, sello(x.error ? 'Sin subir' : 'Subiendo')),
       x.error && [h('p', { class: 'razon' }, x.error), h('div', { class: 'fila sep' }, h('button', { class: 'borde', onclick: accion(async () => { delete x.error; await local.guardar(x); subirCola(); }) }, 'Reintentar'),
         h('button', { class: 'borde peligro', onclick: accion(async () => { if (confirm('¿Borrar estas fotos del teléfono?')) { await local.borrar(x.id); await refrescar(); } }) }, 'Borrar'))])),
-    resto.length > 0 && atender.length > 0 && h('h2', null, 'Las demás'), resto.map(x => tarjeta(x, () => ir('detalle', { id: x.id }))),
+    resto.length > 0 && h('div', { class: 'titulo orden' }, h('h2', null, atender.length ? 'Las demás' : 'Enviadas'), selectorOrden()), ordenar(resto).map(x => tarjeta(x, () => ir('detalle', { id: x.id }))),
     !m.length && !locales.length && h('div', { class: 'nota' }, h('p', null, datos ? 'Todavía no has enviado facturas.' : 'Cargando…')),
     h('button', { class: 'texto', onclick: () => { if (confirm('¿Salir de la app en este teléfono? Necesitarás tu código para volver a entrar.')) { sesion.set(null); olvidar(); pintar(); } } }, 'Salir (' + sesion.get().nombre + ')')];
 }
@@ -359,9 +378,7 @@ function pintarBarra() {
   const act = { detalle: 'mias', revisar: 'revision', equipo: 'revision' }[ruta.v] || ruta.v;
   const cuenta = { mias: (datos?.mias || []).filter(x => x.estado === FOTO).length + enCola.filter(x => x.error).length, revision: datos?.revision?.length };
   $barra.replaceChildren(...[['nueva', 'Nueva'], ['mias', 'Mis facturas'], s.admin && ['revision', 'Revisión']].filter(Boolean).map(([v, t]) => {
-    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('aria-hidden', 'true'); p.setAttribute('d', ICONO[v]); svg.append(p);
-    return h('button', { 'aria-current': v === act && 'page', onclick: () => ir(v) }, svg, t, cuenta[v] > 0 && h('i', null, String(cuenta[v])));
+    return h('button', { 'aria-current': v === act && 'page', onclick: () => ir(v) }, dibujo(ICONO[v]), t, cuenta[v] > 0 && h('i', null, String(cuenta[v])));
   }));
 }
 /** auto: refresco periódico, que no debe borrar lo que se está escribiendo. */
