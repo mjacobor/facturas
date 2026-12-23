@@ -27,15 +27,46 @@ export function claveQR(texto) {
   return q.rncemisor && q.encf ? q.rncemisor + '|' + q.encf : '';
 }
 export const BORROSA = 120; // las fotos nítidas de octubre dan más de 1,400; las desenfocadas, menos de 25
+/** Copia en grises a otro ancho, con un suavizado opcional que cierra los puntos blancos del papel térmico. */
+function variante(img, ancho, suave) {
+  const { c, x } = lienzo(img, ancho / img.width), i = x.getImageData(0, 0, c.width, c.height), d = i.data, w = c.width, h = c.height, n = w * h;
+  let g = new Float32Array(n);
+  for (let k = 0; k < n; k++) g[k] = d[k * 4] * .3 + d[k * 4 + 1] * .59 + d[k * 4 + 2] * .11;
+  for (let v = 0; v < suave * 2; v++) { // cada pasada es un promedio 3×3
+    const t = g.slice();
+    for (let y = 1; y < h - 1; y++) for (let k = y * w + 1; k < y * w + w - 1; k++) t[k] = (g[k] * 4 + (g[k - 1] + g[k + 1] + g[k - w] + g[k + w]) * 2 + g[k - w - 1] + g[k - w + 1] + g[k + w - 1] + g[k + w + 1]) / 16;
+    g = t;
+  }
+  for (let k = 0; k < n; k++) d[k * 4] = d[k * 4 + 1] = d[k * 4 + 2] = g[k];
+  c.width = 0;
+  return i;
+}
+const VARIANTES = [[1000, 1], [700, 1], [1400, 0], [1000, 2], [700, 0], [500, 1], [1400, 2], [1000, 0]];
+const deteccion = 'BarcodeDetector' in window ? new BarcodeDetector({ formats: ['qr_code'] }) : null; // si el sistema trae lector, suele ser mejor
+async function claves(imagen) {
+  try { return (await ZXingWASM.readBarcodes(imagen, { formats: ['QRCode'], tryHarder: true, maxNumberOfSymbols: 8 })).map(q => claveQR(q.text)).filter(Boolean); } catch (_) { return []; }
+}
+async function clavesSistema(img) { try { return deteccion ? (await deteccion.detect(img)).map(q => claveQR(q.rawValue)).filter(Boolean) : []; } catch (_) { return []; } }
+/** QR de la DGII que hay en una imagen. Con vueltas = 1 prueba una sola variante: es lo que usa el escáner en cada cuadro. */
+export async function leerQR(img, desde = 0, vueltas = VARIANTES.length) {
+  const r = new Set(await clavesSistema(img));
+  for (let i = 0; i < vueltas && !r.size; i++) { const [w, s] = VARIANTES[(desde + i) % VARIANTES.length]; if (w <= img.width * 1.6) (await claves(variante(img, w, s))).forEach(k => r.add(k)); }
+  return [...r];
+}
+const jpeg = (c, q) => new Promise(ok => c.toBlob(ok, 'image/jpeg', q)).then(b => b.arrayBuffer());
+/** Copia liviana para mostrar en pantalla sin volver a pedirla al servidor. */
+export async function reducir(img) {
+  const { c } = lienzo(img, Math.min(1, Math.sqrt(3e6 / (img.width * img.height)))), r = await jpeg(c, .8);
+  c.width = 0;
+  return r;
+}
 export async function preparar(archivo) {
   const img = await createImageBitmap(archivo, { imageOrientation: 'from-image' });
   const { c, x } = lienzo(img, Math.min(1, Math.sqrt(AREA / (img.width * img.height)))), borrosa = nitidez(img) < BORROSA;
-  const blob = await new Promise(ok => c.toBlob(ok, 'image/jpeg', .9));
-  let claves = [];
-  try {
-    const r = await ZXingWASM.readBarcodes(x.getImageData(0, 0, c.width, c.height), { formats: ['QRCode'], tryHarder: true, maxNumberOfSymbols: 8 });
-    claves = [...new Set(r.map(q => claveQR(q.text)).filter(Boolean))];
-  } catch (_) { /* sin lector, la Mac lo intenta después */ }
+  const datos = await jpeg(c, .9);
+  let r = await claves(x.getImageData(0, 0, c.width, c.height));
+  if (!r.length) r = await leerQR(img);
+  const mini = await reducir(img);
   img.close(); c.width = 0; // Safari tarda en liberar la memoria de los lienzos
-  return { datos: await blob.arrayBuffer(), borrosa, claves };
+  return { datos, mini, borrosa, claves: [...new Set(r)] };
 }

@@ -1,6 +1,6 @@
 import { VAPID_PUBLICA } from './config.js';
-import { api, sesion, local, aBase64, id } from './datos.js';
-import { preparar } from './fotos.js';
+import { api, sesion, local, guardadas, aBase64, id } from './datos.js';
+import { preparar, reducir, leerQR } from './fotos.js';
 
 const $vista = document.getElementById('vista'), $barra = document.getElementById('barra'), $aviso = document.getElementById('aviso');
 const iOS = /iPhone|iPad|iPod/.test(navigator.userAgent), instalada = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
@@ -30,7 +30,11 @@ const accion = f => async ev => {
   const b = ev.currentTarget; if (b.disabled) return; b.disabled = true;
   try { await f(ev); } catch (e) { decir(e.message || 'Algo falló. Intenta de nuevo.'); } finally { b.disabled = false; }
 };
-function ir(v, extra) { ruta = { v, ...extra }; quieta = false; pintar(); scrollTo(0, 0); }
+const alturas = {};
+function ir(v, extra) { alturas[ruta.v] = scrollY; ruta = { v, ...extra }; quieta = false; pintar(); scrollTo(0, 0); }
+/** Pantalla anterior de cada vista interior; la usan el botón y el gesto desde el borde. */
+const atras = () => (({ detalle: 'mias', revisar: 'revision', equipo: 'revision' })[ruta.v] || (ruta.v === 'nueva' && borrador.modo !== 'nueva' ? 'mias' : null));
+function volver() { const v = atras(); if (!v) return; if (ruta.v === 'equipo') codigoNuevo = equipo = null; const y = alturas[v] || 0; ir(v); scrollTo(0, y); }
 
 // ---------- Subidas ----------
 let subiendo = false;
@@ -63,7 +67,10 @@ async function refrescar() {
   enCola = (await local.todos()).filter(x => x.id !== 'borrador');
   try { datos = await api('lista'); sinRed = false; localStorage.setItem('lista', JSON.stringify(datos)); } catch (e) { if (e.codigo === 'red') sinRed = true; }
   if (quieta || ruta.v === 'nueva') pintarBarra(); else pintar(true);
+  adelantar();
 }
+async function actualizar() { await subirCola(); await refrescar(); decir(sinRed ? 'No hay conexión. Intenta de nuevo.' : 'Actualizado.'); }
+const titulo = t => h('div', { class: 'titulo' }, h('h1', null, t), h('button', { class: 'texto', onclick: accion(actualizar) }, 'Actualizar'));
 
 // ---------- Entrada ----------
 function vistaInstalar() {
@@ -155,11 +162,44 @@ async function separarEnviada(x) {
   }
   borrador = b; await guardarBorrador(); $aviso.className = ''; ir('nueva');
 }
+/** Lee el QR con la cámara en vivo y agrega el cuadro leído como una foto más de esa factura. */
+async function escanear(f) {
+  if (f.fotos.length >= MAX_FOTOS) return decir(`El máximo es ${MAX_FOTOS} fotos por factura.`);
+  let cam;
+  try { cam = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } } }); }
+  catch (e) { return decir(e.name === 'NotAllowedError' ? 'La app no tiene permiso para usar la cámara. Actívalo en Ajustes o toma una foto del QR de cerca.' : 'No se pudo abrir la cámara. Toma una foto del QR de cerca.'); }
+  const v = h('video', { playsinline: true, muted: true, autoplay: true }), guia = h('p', null, 'Acerca el QR hasta que llene el cuadro.');
+  let sigue = true, asi = false;
+  const usar = h('button', { class: 'borde', hidden: true, onclick: () => { asi = true; } }, 'Usar esta imagen');
+  const d = h('dialog', { class: 'escaner', onclose: () => { sigue = false; cam.getTracks().forEach(t => t.stop()); d.remove(); } }, h('div', { class: 'mira' }, v), guia, usar, h('button', { class: 'fuerte', onclick: () => d.close() }, 'Cancelar'));
+  v.muted = true; v.srcObject = cam; document.body.append(d); d.showModal();
+  await v.play().catch(() => {});
+  const c = document.createElement('canvas'), inicio = Date.now();
+  for (let n = 0; sigue; n++) {
+    await new Promise(ok => setTimeout(ok, 60));
+    if (!v.videoWidth || document.hidden) continue;
+    const lado = Math.min(v.videoWidth, v.videoHeight); // lo mismo que se ve en el cuadro
+    c.width = c.height = lado;
+    c.getContext('2d').drawImage(v, (v.videoWidth - lado) / 2, (v.videoHeight - lado) / 2, lado, lado, 0, 0, lado, lado);
+    const claves = await leerQR(c, n, 1);
+    if (!sigue) return;
+    if (claves.length !== 1 && !asi) {
+      if (Date.now() - inicio > 12000 && usar.hidden) { usar.hidden = false; guia.textContent = 'Aplana el papel y evita reflejos. Si se ve nítido y no lo lee, toca «Usar esta imagen» y lo intentará la Mac.'; }
+      continue;
+    }
+    const otra = borrador.facturas.findIndex(y => claves.length && y !== f && clavesDe(y).includes(claves[0]));
+    if (otra >= 0) { d.close(); return decir(`Ese QR es de la factura ${otra + 1}, que ya está en la lista.`); }
+    const datos = await (await new Promise(ok => c.toBlob(ok, 'image/jpeg', .95))).arrayBuffer();
+    f.fotos.push({ id: id(), datos, mini: await reducir(c), borrosa: false, claves });
+    d.close(); cambio(); return decir(claves.length ? 'QR leído. Ya puedes enviar la factura.' : 'Imagen agregada. La Mac intentará leer el QR.');
+  }
+}
 async function enviar() {
   const b = borrador, mal = b.facturas.findIndex(f => clavesDe(f).length > 1);
   if (mal >= 0) throw new Error(b.facturas[mal].fotos.length > 1 ? `En la factura ${mal + 1} hay fotos de facturas distintas. Sepáralas para enviar.` : `En la foto de la factura ${mal + 1} hay varias facturas. Toma una foto de cada una.`);
   const n = b.facturas.length, creado = new Date().toISOString();
-  for (const f of b.facturas) await local.guardar({ id: f.envio || f.id, nota: f.nota.trim(), creado, fotos: f.fotos }); // mismo id si se repite: no se duplica
+  for (const f of b.facturas) for (const x of f.fotos) if (x.mini) await guardadas.poner(x.id, x.mini); // se ven al instante, sin esperar al servidor
+  for (const f of b.facturas) await local.guardar({ id: f.envio || f.id, nota: f.nota.trim(), creado, fotos: f.fotos.map(({ mini, ...x }) => x) }); // mismo id si se repite: no se duplica
   borrador = vacio(); await guardarBorrador();
   ir('mias'); decir(n > 1 ? `Guardadas las ${n}. Puedes seguir con otras.` : 'Guardada. Puedes seguir con la próxima.'); subirCola();
 }
@@ -177,6 +217,7 @@ function vistaNueva() {
     notas.push([f, nota]);
     return h('div', { class: 'recibo' }, m > 1 && n > 1 && h('b', { class: 'cab' }, `Factura ${i + 1}`), f.fotos.map(foto),
       clavesDe(f).length > 1 && m > 1 && h('p', { class: 'alerta' }, 'Estas fotos tienen QR de facturas distintas. Sepáralas para enviar.'),
+      !clavesDe(f).length && !f.fotos.some(x => x.qr) && h('button', { class: 'borde escanear', onclick: () => escanear(f) }, 'Escanear el QR'),
       h('label', { class: 'campo' }, 'Concepto: ¿para qué fue? (opcional)', nota),
       h('div', { class: 'acciones' }, !corregir && botonFoto('Agregar otra parte', 'enlace', { capture: 'environment' }, f),
         !corregir && i > 0 && m === 1 && h('button', { class: 'texto', onclick: () => {
@@ -210,7 +251,7 @@ function tarjeta(x, clic) {
 function vistaMias() {
   const m = datos?.mias || [], atender = m.filter(x => x.estado === FOTO), resto = m.filter(x => x.estado !== FOTO), espera = m.some(x => PENDIENTES.includes(x.estado));
   const dormida = espera && (!datos.mac || Date.now() - new Date(datos.mac) > 15 * 6e4), locales = enCola.filter(x => !m.some(y => y.id === x.id && y.estado !== FOTO));
-  return [h('h1', null, 'Mis facturas'), h('p', { class: 'sub' }, sinRed ? 'Sin conexión. Lo pendiente se sube al volver la señal.' : 'Las que tienen problemas aparecen primero.'),
+  return [titulo('Mis facturas'), h('p', { class: 'sub' }, sinRed ? 'Sin conexión. Lo pendiente se sube al volver la señal.' : 'Las que tienen problemas aparecen primero.'),
     puedeAvisar() && datos && !datos.avisos && h('div', { class: 'nota' }, h('p', null, 'Los avisos están apagados en este teléfono.'), h('button', { class: 'borde', onclick: accion(async () => { await activarAvisos(); pintar(); }) }, 'Activar avisos')),
     dormida && h('div', { class: 'nota' }, h('p', null, 'La Mac que valida no está conectada' + (datos.mac ? '. Última vez: ' + cuando(datos.mac) : '') + '. Tus facturas están guardadas y se procesan cuando despierte.')),
     atender.length > 0 && [h('h2', null, 'Necesitan otra foto'), atender.filter(x => !enCola.some(y => y.id === x.id)).map(x => tarjeta(x, () => ir('detalle', { id: x.id })))],
@@ -219,28 +260,49 @@ function vistaMias() {
         h('button', { class: 'borde peligro', onclick: accion(async () => { if (confirm('¿Borrar estas fotos del teléfono?')) { await local.borrar(x.id); await refrescar(); } }) }, 'Borrar'))])),
     resto.length > 0 && atender.length > 0 && h('h2', null, 'Las demás'), resto.map(x => tarjeta(x, () => ir('detalle', { id: x.id }))),
     !m.length && !locales.length && h('div', { class: 'nota' }, h('p', null, datos ? 'Todavía no has enviado facturas.' : 'Cargando…')),
-    h('button', { class: 'texto', onclick: () => { if (confirm('¿Salir de la app en este teléfono? Necesitarás tu código para volver a entrar.')) { sesion.set(null); localStorage.removeItem('lista'); datos = null; pintar(); } } }, 'Salir (' + sesion.get().nombre + ')')];
+    h('button', { class: 'texto', onclick: () => { if (confirm('¿Salir de la app en este teléfono? Necesitarás tu código para volver a entrar.')) { sesion.set(null); olvidar(); pintar(); } } }, 'Salir (' + sesion.get().nombre + ')')];
 }
-const vistas = new Map();
-/** Carga una foto guardada en el servidor; se conserva mientras la app esté abierta. */
+// Fotos: primero la copia del teléfono; si no está, el servidor, y se guarda para la próxima vez.
+const vistas = new Map(), listas = new Map();
+function vistaDe(envio, foto) {
+  if (!vistas.has(foto)) vistas.set(foto, (async () => {
+    let datos = await guardadas.leer(foto);
+    if (!datos) {
+      const img = await createImageBitmap(new Blob([await traer(envio, foto)], { type: 'image/jpeg' }));
+      datos = await reducir(img); img.close(); await guardadas.poner(foto, datos);
+    }
+    const src = URL.createObjectURL(new Blob([datos], { type: 'image/jpeg' }));
+    listas.set(foto, src); return src;
+  })().catch(e => { vistas.delete(foto); throw e; }));
+  return vistas.get(foto);
+}
 function imagen(envio, foto, alt) {
-  const caja = h('div', { class: 'sinimagen' });
-  if (!vistas.has(foto)) vistas.set(foto, api('ver', { envio, foto }).then(r => 'data:image/jpeg;base64,' + r.base64).catch(e => { vistas.delete(foto); throw e; }));
-  vistas.get(foto).then(src => caja.replaceWith(h('img', { src, alt })), () => { caja.textContent = 'Sin foto'; });
+  if (listas.has(foto)) return h('img', { src: listas.get(foto), alt });
+  const caja = h('div', { class: 'sinimagen', role: 'status' }, 'Cargando foto…');
+  vistaDe(envio, foto).then(async src => { const i = h('img', { src, alt }); await i.decode().catch(() => {}); caja.replaceWith(i); }, () => { caja.textContent = 'No cargó. Toca para reintentar.'; });
   return caja;
 }
+/** Descarga por adelantado, de una en una, las fotos que probablemente se abran. */
+let adelantando = false;
+async function adelantar() {
+  if (adelantando || sinRed || !datos) return; adelantando = true;
+  const quien = sesion.get()?.sesion;
+  try { for (const x of [...(datos.revision || []).slice(0, 10), ...datos.mias.slice(0, 6)]) for (const f of x.fotos) { if (document.hidden || sesion.get()?.sesion !== quien) return; await vistaDe(x.id, f).catch(() => {}); } }
+  finally { adelantando = false; }
+}
+function olvidar() { datos = null; localStorage.removeItem('lista'); listas.forEach(u => URL.revokeObjectURL(u)); listas.clear(); vistas.clear(); guardadas.vaciar(); }
 function ampliar(img) {
   if (!img) return;
   const grande = h('img', { src: img.src, alt: img.alt }), d = h('dialog', { class: 'ampliada', onclose: () => d.remove() }, h('div', { class: 'lamina' }, grande), h('button', { class: 'fuerte', onclick: () => d.close() }, 'Cerrar'));
   grande.addEventListener('click', () => grande.classList.toggle('doble'));
   document.body.append(d); d.showModal();
 }
-const visor = x => h('div', { class: 'visor' }, x.fotos.map((f, i) => h('button', { 'aria-label': `Ampliar foto ${i + 1} de ${x.fotos.length}`, onclick: e => ampliar(e.currentTarget.querySelector('img')) }, imagen(x.id, f, `Foto ${i + 1} de ${x.fotos.length}`))));
+const visor = x => h('div', { class: 'visor' }, x.fotos.map((f, i) => h('button', { 'aria-label': `Ampliar foto ${i + 1} de ${x.fotos.length}`, onclick: e => (e.currentTarget.querySelector('img') ? ampliar(e.currentTarget.querySelector('img')) : e.currentTarget.replaceChildren(imagen(x.id, f, `Foto ${i + 1} de ${x.fotos.length}`))) }, imagen(x.id, f, `Foto ${i + 1} de ${x.fotos.length}`))));
 function vistaDetalle() {
   const x = datos?.mias.find(y => y.id === ruta.id);
   if (!x) return [h('h1', null, 'Factura'), h('p', { class: 'sub' }, datos ? 'No se encuentra esa factura.' : 'Cargando…'), h('button', { class: 'texto', onclick: () => ir('mias') }, 'Ver mis facturas')];
   const mezcla = /comprobantes distintos/.test(x.razon);
-  return [h('button', { class: 'texto', onclick: () => ir('mias') }, '‹ Mis facturas'), h('h1', null, x.empresa || 'Factura'), h('p', null, sello(x.estado)), x.razon && h('div', { class: 'nota' }, h('p', null, x.razon)),
+  return [h('button', { class: 'texto', onclick: volver }, '‹ Mis facturas'), h('h1', null, x.empresa || 'Factura'), h('p', null, sello(x.estado)), x.razon && h('div', { class: 'nota' }, h('p', null, x.razon)),
     x.estado === FOTO && !(mezcla && x.fotos.length > 1) && h('button', { class: 'fuerte aparte', onclick: accion(async () => {
       if (borrador.facturas.length && borrador.facturas[0].envio !== x.id && !confirm('Tienes facturas sin enviar. ¿Descartarlas y corregir esta?')) return;
       borrador = { ...vacio(), modo: 'corregir', razon: x.razon, facturas: [factura(x.fotos.map(f => ({ id: f, subida: true })), { nota: x.nota || '', envio: x.id })] }; await guardarBorrador(); ir('nueva');
@@ -252,7 +314,7 @@ function vistaDetalle() {
 // ---------- Revisión y equipo (administrador) ----------
 function vistaRevision() {
   const r = datos?.revision || [];
-  return [h('h1', null, 'Revisión'), h('p', { class: 'sub' }, r.length ? 'No entran a la hoja hasta que decidas.' : 'No hay facturas por revisar.'), r.map(x => tarjeta(x, () => ir('revisar', { id: x.id }))),
+  return [titulo('Revisión'), h('p', { class: 'sub' }, r.length ? 'No entran a la hoja hasta que decidas.' : 'No hay facturas por revisar.'), r.map(x => tarjeta(x, () => ir('revisar', { id: x.id }))),
     h('button', { class: 'borde sep', onclick: () => ir('equipo') }, 'Equipo y códigos')];
 }
 function vistaRevisar() {
@@ -265,7 +327,7 @@ function vistaRevisar() {
   const razon = h('input', { placeholder: 'Ej.: pide una nueva al proveedor', maxlength: 300 }), nota = h('input', { maxlength: 300, placeholder: 'Se agrega a la columna Notas' });
   const decidir = (decision, mas, dicho) => accion(async () => { await api('decidir', { envio: x.id, decision, ...mas() }); decir(dicho); datos.revision = datos.revision.filter(y => y !== x); ir('revision'); refrescar(); });
   const copiar = t => h('button', { class: 'borde', onclick: accion(async () => { await navigator.clipboard.writeText(t); decir('Copiado: ' + t); }) }, t);
-  return [h('button', { class: 'texto', onclick: () => ir('revision') }, '‹ Revisión'), h('h1', null, o.empresa || 'Factura'), h('p', { class: 'chico' }, `La subió ${x.por} ${cuando(x.creado)}` + (x.nota ? `. Nota: ${x.nota}` : '')),
+  return [h('button', { class: 'texto', onclick: volver }, '‹ Revisión'), h('h1', null, o.empresa || 'Factura'), h('p', { class: 'chico' }, `La subió ${x.por} ${cuando(x.creado)}` + (x.nota ? `. Nota: ${x.nota}` : '')),
     h('div', { class: 'nota' }, h('p', null, x.razon)), visor(x),
     x.confirmar && [h('h2', null, 'Confirmar en la DGII'), h('p', { class: 'chico' }, 'Toca un dato para copiarlo y pégalo en la página oficial. Si aparece como válida, elige "Validado" abajo.'),
       h('div', { class: 'pila' }, [o.rnc_emisor, o.ncf, o.codigo_seguridad].filter(Boolean).map(copiar), h('a', { class: 'boton', href: PAGINA_DGII, target: '_blank', rel: 'noopener' }, 'Abrir página de la DGII'))],
@@ -281,7 +343,7 @@ function vistaEquipo() {
   if (!equipo) api('equipo').then(r => { equipo = r.equipo; if (ruta.v === 'equipo') pintar(); }, e => decir(e.message));
   quieta = true;
   const n = h('input', { autocomplete: 'off', maxlength: 60 }), dir = location.origin + location.pathname;
-  return [h('button', { class: 'texto', onclick: () => { codigoNuevo = equipo = null; ir('revision'); } }, '‹ Revisión'), h('h1', null, 'Equipo'), h('p', { class: 'sub' }, 'Cada persona entra con su propio código.'),
+  return [h('button', { class: 'texto', onclick: volver }, '‹ Revisión'), h('h1', null, 'Equipo'), h('p', { class: 'sub' }, 'Cada persona entra con su propio código.'),
     codigoNuevo && h('div', { class: 'nota' }, h('p', null, 'Código de ' + codigoNuevo.nombre + ':'), h('p', { class: 'codigo' }, codigoNuevo.codigo), h('p', { class: 'chico' }, 'No se vuelve a mostrar. Si se pierde, crea otro.'),
       navigator.share && h('button', { class: 'borde', onclick: accion(() => navigator.share({ text: `Para registrar facturas, abre ${dir} en Safari, agrégala a tu pantalla de inicio y entra con este código: ${codigoNuevo.codigo}` }).catch(() => {})) }, 'Compartir instrucciones')),
     (equipo || []).map(u => h('div', { class: 'tarjeta' }, h('div', { class: 'arriba' }, h('b', null, u.nombre), !u.admin && h('button', { class: 'texto' + (u.activo ? ' peligro' : ''), onclick: accion(async () => {
@@ -311,10 +373,42 @@ function pintar(auto) {
 }
 function abrir(envio) { if (!envio) return; ir(datos?.revision?.some(x => x.id === envio) ? 'revisar' : 'detalle', { id: envio }); refrescar().then(() => { if (ruta.v === 'detalle' && datos?.revision?.some(x => x.id === envio)) ir('revisar', { id: envio }); }); }
 
+// ---------- Gestos ----------
+// Bajar para actualizar y deslizar desde el borde izquierdo para volver. iOS no los ofrece en apps instaladas desde Safari.
+const $tirar = document.getElementById('tirar');
+let g = null;
+const soltar = () => { $vista.style.transform = ''; $tirar.style.transform = ''; $tirar.className = ''; g = null; };
+addEventListener('touchstart', e => {
+  if (e.touches.length !== 1 || document.querySelector('dialog.escaner')) { if (g) soltar(); return; }
+  const t = e.touches[0], foto = document.querySelector('dialog.ampliada');
+  if (t.clientX <= 28 && (foto || atras())) g = { modo: 'atras', x: t.clientX, y: t.clientY, foto };
+  else if (!foto && scrollY <= 0 && ['mias', 'revision', 'detalle'].includes(ruta.v)) g = { modo: 'tirar', x: t.clientX, y: t.clientY };
+}, { passive: true });
+addEventListener('touchmove', e => {
+  if (!g) return;
+  const t = e.touches[0], dx = t.clientX - g.x, dy = t.clientY - g.y;
+  if (!g.firme) {
+    if (Math.hypot(dx, dy) < 10) return;
+    if (g.modo === 'atras' ? dx < Math.abs(dy) * 1.5 : dy < Math.abs(dx) * 1.5 || scrollY > 0) { g = null; return; }
+    g.firme = true;
+  }
+  if (e.cancelable) e.preventDefault();
+  g.d = Math.max(0, g.modo === 'atras' ? dx : dy);
+  if (g.modo === 'atras') { if (!g.foto) $vista.style.transform = `translateX(${g.d}px)`; }
+  else { const b = Math.min(90, g.d / 2); $tirar.style.transform = `translateY(${b}px)`; $tirar.className = 'ver'; $tirar.textContent = b >= 45 ? 'Suelta para actualizar' : 'Baja para actualizar'; }
+}, { passive: false });
+addEventListener('touchend', () => {
+  if (!g) return;
+  const { modo, d = 0, foto } = g; soltar();
+  if (modo === 'atras' && d > 70) { if (foto) foto.close(); else volver(); }
+  if (modo === 'tirar' && d >= 90) { decir('Actualizando…'); actualizar(); }
+});
+addEventListener('touchcancel', soltar);
+
 borrador = leerBorrador(await local.leer('borrador').catch(() => null));
 datos = JSON.parse(localStorage.getItem('lista') || 'null');
 if (!sesion.get()) datos = null;
-addEventListener('sin-sesion', () => { datos = null; quieta = false; pintar(); });
+addEventListener('sin-sesion', () => { olvidar(); quieta = false; pintar(); });
 addEventListener('online', subirCola);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) subirCola(); });
 setInterval(() => { if (!document.hidden && sesion.get() && (enCola.length || datos?.mias.some(x => PENDIENTES.includes(x.estado)))) subirCola(); }, 20000);

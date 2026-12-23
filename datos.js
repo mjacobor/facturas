@@ -18,19 +18,33 @@ export async function api(accion, datos = {}) {
   throw Object.assign(new Error(r.error), { codigo: r.codigo });
 }
 
-// IndexedDB: 'envios' guarda el borrador y lo que falta subir, con las fotos como ArrayBuffer.
+// IndexedDB: 'envios' guarda el borrador y lo que falta subir; 'vistas', copias livianas de las fotos ya enviadas.
 const abierta = new Promise((ok, mal) => {
-  const p = indexedDB.open('facturas', 1);
-  p.onupgradeneeded = () => p.result.createObjectStore('envios', { keyPath: 'id' });
-  p.onsuccess = () => ok(p.result); p.onerror = () => mal(p.error);
+  const p = indexedDB.open('facturas', 2);
+  p.onupgradeneeded = () => ['envios', 'vistas'].forEach(n => { if (!p.result.objectStoreNames.contains(n)) p.result.createObjectStore(n, { keyPath: 'id' }); });
+  p.onsuccess = () => { p.result.onversionchange = () => p.result.close(); ok(p.result); }; p.onerror = () => mal(p.error);
 });
-const op = async (modo, f) => {
-  const t = (await abierta).transaction('envios', modo), r = f(t.objectStore('envios'));
+const op = async (modo, f, donde = 'envios') => {
+  const t = (await abierta).transaction(donde, modo), r = f(t.objectStore(donde));
   return new Promise((ok, mal) => { t.oncomplete = () => ok(r.result); t.onerror = t.onabort = () => mal(t.error); });
 };
 export const local = {
   todos: () => op('readonly', s => s.getAll()), leer: id => op('readonly', s => s.get(id)),
   guardar: x => op('readwrite', s => s.put(x)), borrar: id => op('readwrite', s => s.delete(id)),
+};
+const MAX_VISTAS = 150;
+export const guardadas = {
+  leer: id => op('readonly', s => s.get(id), 'vistas').then(r => r?.datos).catch(() => null),
+  /** Guarda la copia y borra las más viejas cuando pasan del máximo. */
+  async poner(id, datos) {
+    try {
+      await op('readwrite', s => s.put({ id, datos, t: Date.now() }), 'vistas');
+      if (await op('readonly', s => s.count(), 'vistas') <= MAX_VISTAS) return;
+      const todas = (await op('readonly', s => s.getAll(), 'vistas')).sort((a, b) => b.t - a.t);
+      await op('readwrite', s => todas.slice(MAX_VISTAS - 20).forEach(x => s.delete(x.id)), 'vistas');
+    } catch (_) { /* sin espacio: se pedirá al servidor */ }
+  },
+  vaciar: () => op('readwrite', s => s.clear(), 'vistas').catch(() => {}),
 };
 export const aBase64 = buf => new Promise(ok => { const l = new FileReader(); l.onload = () => ok(l.result.split(',')[1]); l.readAsDataURL(new Blob([buf])); });
 export const id = () => crypto.randomUUID();

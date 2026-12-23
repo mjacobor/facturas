@@ -94,3 +94,15 @@ html, body, body * { touch-action: manipulation; }
 .acciones { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 16px; }
 .acciones .texto, .acciones .enlace { font-size: 15px; }
 .enlace { background: none; color: var(--sello); min-height: 44px; width: auto; padding: 0 4px; }
+.titulo { display: flex; justify-content: space-between; align-items: center; gap: 12px; } .titulo .texto { flex: none; }
+#tirar { position: fixed; top: calc(env(safe-area-inset-top) - 44px); left: 50%; margin-left: -110px; width: 220px; text-align: center; font-size: 14px; font-weight: 600; background: var(--papel); color: var(--suave); border-radius: 20px; padding: 8px 0; opacity: 0; z-index: 3; pointer-events: none; }
+#tirar.ver { opacity: 1; }
+.sinimagen { display: grid; place-items: center; text-align: center; font-size: 14px; color: var(--suave); }
+.foto .sinimagen { font-size: 11px; }
+.escanear { margin: 10px 0 4px; }
+.escaner { width: 100vw; height: 100dvh; max-width: none; max-height: none; border: 0; margin: 0; padding: calc(env(safe-area-inset-top) + 24px) 16px calc(env(safe-area-inset-bottom) + 16px); background: var(--fondo); color: var(--tinta); }
+.escaner[open] { display: flex; flex-direction: column; gap: 16px; align-items: center; justify-content: center; }
+.escaner p { margin: 0; text-align: center; }
+.mira { width: min(100%, 60dvh); aspect-ratio: 1; border-radius: var(--r); overflow: hidden; background: #000; outline: 3px solid var(--sello); }
+.mira video { width: 100%; height: 100%; object-fit: cover; display: block; }
+html, body { overflow-x: clip; }
