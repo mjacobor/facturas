@@ -86,14 +86,13 @@ async function actualizar() {
   decir(sinRed ? 'No hay conexión. Intenta de nuevo.' : 'Actualizado.'); }
 const titulo = t => h('div', { class: 'titulo' }, h('h1', null, t), h('button', { class: 'icono', 'aria-label': 'Actualizar', onclick: accion(async e => { const b = e.currentTarget; b.classList.add('gira'); try { await actualizar(); } finally { b.classList.remove('gira'); } }) }, dibujo('M20 11a8 8 0 1 0-2.3 6.3M20 4v7h-7')));
 // Orden de "Mis facturas": lo elige cada persona y se recuerda en su teléfono.
-const ORDENES = { subida: 'Fecha de subida', factura: 'Fecha de factura' };
+const ORDENES = { subida: 'Subida', factura: 'Factura' };
 const orden = () => (localStorage.getItem('orden') === 'factura' ? 'factura' : 'subida');
 /** Por fecha de factura, la más reciente primero; las que aún no tienen fecha van arriba. */
-const ordenar = xs => (orden() === 'subida' ? xs : [...xs].sort((a, b) => (b.fecha || '9999').localeCompare(a.fecha || '9999') || b.creado.localeCompare(a.creado)));
-function selectorOrden() {
-  const s = h('select', { 'aria-label': 'Ordenar por', onchange: () => { localStorage.setItem('orden', s.value); s.blur(); pintar(); } }, Object.entries(ORDENES).map(([v, t]) => h('option', { value: v }, t)));
-  s.value = orden();
-  return s;
+const ordenar = xs => [...xs].sort((a, b) => (orden() === 'factura' && (b.fecha || '9999').localeCompare(a.fecha || '9999')) || b.creado.localeCompare(a.creado));
+function selectorOrden() { // botones y no un <select>: en iPhone el menú nativo no siempre devolvía el cambio
+  return h('div', { class: 'dos', role: 'group', 'aria-label': 'Ordenar por fecha de' }, Object.entries(ORDENES).map(([v, t]) =>
+    h('button', { 'aria-pressed': String(v === orden()), 'aria-label': 'Fecha de ' + t.toLowerCase(), onclick: () => { localStorage.setItem('orden', v); pintar(); } }, t)));
 }
 
 // ---------- Entrada ----------
@@ -270,7 +269,7 @@ const color = e => (e === 'Registrada' ? 'ok' : [FOTO, 'En revisión'].includes(
 const sello = e => h('span', { class: 'sello ' + color(e) }, e);
 function tarjeta(x, clic) {
   return h('button', { class: 'tarjeta', onclick: clic }, h('div', { class: 'arriba' }, h('b', null, x.empresa || 'Subida el ' + fecha(x.creado)), h('span', { class: 'monto' }, monto(x.total))),
-    h('div', { class: 'chico' }, [x.fecha ? 'Factura del ' + breve(x.fecha) : PENDIENTES.includes(x.estado) && 'La fecha de la factura aparece al validarla', x.empresa && 'Subida el ' + breve(x.creado), !x.empresa && x.nota, x.por && 'La subió ' + x.por].filter(Boolean).join(' · ')), sello(x.estado), x.razon && h('p', { class: 'razon' }, x.razon));
+    h('div', { class: 'chico' }, [x.fecha ? 'Factura del ' + breve(x.fecha) : PENDIENTES.includes(x.estado) && 'La fecha de la factura aparece al validarla', x.empresa && 'Subida ' + (orden() === 'subida' ? cuando(x.creado) : 'el ' + breve(x.creado)), !x.empresa && x.nota, x.por && 'La subió ' + x.por].filter(Boolean).join(' · ')), sello(x.estado), x.razon && h('p', { class: 'razon' }, x.razon));
 }
 // ---------- Archivo por mes ----------
 // Desde el día 16, lo ya resuelto del mes anterior (según la fecha de la factura) sale de la lista principal.

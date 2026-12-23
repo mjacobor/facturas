@@ -111,7 +111,9 @@ html, body { overflow-x: clip; }
 .gira svg { animation: gira .8s linear infinite; } @keyframes gira { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .gira svg { animation: none; } }
 .orden { margin: 24px 0 10px; } .orden h2 { margin: 0; }
-.orden select { max-width: 60%; min-height: 44px; padding: 0 8px; font-size: 16px; font-weight: 600; color: var(--sello); background: var(--papel); border: 1.5px solid var(--linea); border-radius: 10px; }
+.dos { display: flex; flex: none; background: var(--papel); border-radius: 12px; padding: 3px; }
+.dos button { width: auto; min-height: 44px; padding: 0 14px; font-size: 15px; border-radius: 10px; background: none; color: var(--suave); }
+.dos button[aria-pressed=true] { background: var(--sello); color: var(--sobre-sello); }
 .mes .arriba { align-items: center; } .mes .chico { display: flex; align-items: center; gap: 6px; }
 .mes svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transition: transform .2s; }
 .mes [aria-expanded=true] svg { transform: rotate(180deg); }
