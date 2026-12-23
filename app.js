@@ -39,8 +39,8 @@ const accion = f => async ev => {
 const alturas = {};
 function ir(v, extra) { alturas[ruta.v] = scrollY; ruta = { v, ...extra }; quieta = false; pintar(); scrollTo(0, 0); }
 /** Pantalla anterior de cada vista interior; la usan el botón y el gesto desde el borde. */
-const atras = () => (({ detalle: ruta.mes ? 'archivo' : 'mias', archivo: 'mias', revisar: 'revision', equipo: 'revision' })[ruta.v] || (ruta.v === 'nueva' && borrador.modo !== 'nueva' ? 'mias' : null));
-function volver() { const v = atras(); if (!v) return; if (ruta.v === 'equipo') codigoNuevo = equipo = null; const y = alturas[v] || 0; ir(v, v === 'archivo' && { mes: ruta.mes }); scrollTo(0, y); }
+const atras = () => (({ detalle: 'mias', revisar: 'revision', equipo: 'revision' })[ruta.v] || (ruta.v === 'nueva' && borrador.modo !== 'nueva' ? 'mias' : null));
+function volver() { const v = atras(); if (!v) return; if (ruta.v === 'equipo') codigoNuevo = equipo = null; const y = alturas[v] || 0; ir(v); scrollTo(0, y); }
 
 // ---------- Subidas ----------
 let subiendo = false;
@@ -78,7 +78,10 @@ async function refrescar() {
   if (quieta || ruta.v === 'nueva') pintarBarra(); else pintar(true);
   adelantar();
 }
-async function actualizar() { await subirCola(); await refrescar(); decir(sinRed ? 'No hay conexión. Intenta de nuevo.' : 'Actualizado.'); }
+async function actualizar() {
+  await subirCola(); await refrescar();
+  if (!sinRed) { for (const k of [...archivos.keys()]) if (k !== mesAbierto) archivos.delete(k); if (mesAbierto && datos?.archivo) await traerMes(mesAbierto).catch(() => {}); }
+  decir(sinRed ? 'No hay conexión. Intenta de nuevo.' : 'Actualizado.'); }
 const titulo = t => h('div', { class: 'titulo' }, h('h1', null, t), h('button', { class: 'icono', 'aria-label': 'Actualizar', onclick: accion(async e => { const b = e.currentTarget; b.classList.add('gira'); try { await actualizar(); } finally { b.classList.remove('gira'); } }) }, dibujo('M20 11a8 8 0 1 0-2.3 6.3M20 4v7h-7')));
 // Orden de "Mis facturas": lo elige cada persona y se recuerda en su teléfono.
 const ORDENES = { subida: 'Fecha de subida', factura: 'Fecha de factura' };
@@ -278,13 +281,36 @@ const mesVigente = () => { const h = new Date(); return fecha8601(new Date(h.get
 const archivada = x => !ABIERTAS.includes(x.estado) && mesDe(x) < mesVigente() && Date.now() - new Date(x.creado) > 7 * 864e5;
 const nombreMes = m => { const t = new Date(m + '-15T12:00:00').toLocaleDateString('es-DO', { month: 'long', year: 'numeric' }); return t[0].toUpperCase() + t.slice(1); };
 const cuantas = n => n + (n === 1 ? ' factura' : ' facturas');
-function vistaArchivo() {
-  const xs = (datos?.mias || []).filter(x => archivada(x) && mesDe(x) === ruta.mes);
-  return [h('button', { class: 'texto', onclick: volver }, '‹ Mis facturas'), h('h1', null, nombreMes(ruta.mes)), h('div', { class: 'titulo orden' }, h('p', { class: 'sub' }, cuantas(xs.length)), selectorOrden()),
-    ordenar(xs).map(x => tarjeta(x, () => ir('detalle', { id: x.id, mes: ruta.mes })))];
+const archivos = new Map(); // mes -> facturas ya traídas del servidor
+let mesAbierto = '';
+/** Meses del archivo. Con el servidor anterior se calculan con lo que hay en el teléfono. */
+function mesesArchivo() {
+  if (datos?.archivo) return datos.archivo;
+  const n = {}; (datos?.mias || []).filter(archivada).forEach(x => { n[mesDe(x)] = (n[mesDe(x)] || 0) + 1; });
+  return Object.keys(n).sort().reverse().map(mes => ({ mes, n: n[mes] }));
+}
+const delMes = mes => (datos?.archivo ? archivos.get(mes) : (datos?.mias || []).filter(x => archivada(x) && mesDe(x) === mes));
+async function traerMes(mes) {
+  const r = (await api('archivo', { mes })).facturas;
+  archivos.set(mes, r); if (ruta.v === 'mias' && mesAbierto === mes) pintar(true);
+}
+/** Abre un mes y cierra el que estuviera abierto, sin que se mueva de lugar el que se tocó. */
+function alternarMes(mes) {
+  const lugar = () => document.getElementById('mes-' + mes)?.getBoundingClientRect().top ?? 0, antes = lugar();
+  mesAbierto = mesAbierto === mes ? '' : mes; pintar(); scrollBy(0, lugar() - antes);
+  if (mesAbierto && !delMes(mes)) traerMes(mes).catch(e => { if (mesAbierto === mes) { mesAbierto = ''; pintar(); } decir(e.message); });
+}
+function vistaArchivo(conOrden) {
+  const meses = mesesArchivo();
+  return meses.length > 0 && [h('div', { class: 'titulo orden' }, h('h2', null, 'Archivo'), conOrden && selectorOrden()), meses.map(({ mes, n }) => {
+    const abierto = mes === mesAbierto, xs = abierto && delMes(mes);
+    return h('section', { class: 'mes' }, h('button', { class: 'tarjeta', id: 'mes-' + mes, 'aria-expanded': String(abierto), onclick: () => alternarMes(mes) },
+      h('div', { class: 'arriba' }, h('b', null, nombreMes(mes)), h('span', { class: 'chico' }, cuantas(n), dibujo('M6 9l6 6 6-6')))),
+      abierto && h('div', { class: 'delmes' }, xs ? ordenar(xs).map(x => tarjeta(x, () => ir('detalle', { id: x.id, mes }))) : h('p', { class: 'sub', role: 'status' }, 'Cargando…')));
+  })];
 }
 function vistaMias() {
-  const m = datos?.mias || [], atender = m.filter(x => x.estado === FOTO), resto = m.filter(x => x.estado !== FOTO && !archivada(x)), meses = [...new Set(m.filter(archivada).map(mesDe))].sort().reverse(), espera = m.some(x => PENDIENTES.includes(x.estado));
+  const m = datos?.mias || [], atender = m.filter(x => x.estado === FOTO), resto = m.filter(x => x.estado !== FOTO && !archivada(x)), espera = m.some(x => PENDIENTES.includes(x.estado));
   const dormida = espera && (!datos.mac || Date.now() - new Date(datos.mac) > 15 * 6e4), locales = enCola.filter(x => !m.some(y => y.id === x.id && y.estado !== FOTO));
   return [titulo('Mis facturas'), h('p', { class: 'sub' }, sinRed ? 'Sin conexión. Lo pendiente se sube al volver la señal.' : 'Las que tienen problemas aparecen primero.'),
     puedeAvisar() && datos && !datos.avisos && h('div', { class: 'nota' }, h('p', null, 'Los avisos están apagados en este teléfono.'), h('button', { class: 'borde', onclick: accion(async () => { await activarAvisos(); pintar(); }) }, 'Activar avisos')),
@@ -294,8 +320,8 @@ function vistaMias() {
       x.error && [h('p', { class: 'razon' }, x.error), h('div', { class: 'fila sep' }, h('button', { class: 'borde', onclick: accion(async () => { delete x.error; await local.guardar(x); subirCola(); }) }, 'Reintentar'),
         h('button', { class: 'borde peligro', onclick: accion(async () => { if (confirm('¿Borrar estas fotos del teléfono?')) { await local.borrar(x.id); await refrescar(); } }) }, 'Borrar'))])),
     resto.length > 0 && h('div', { class: 'titulo orden' }, h('h2', null, atender.length ? 'Las demás' : 'Enviadas'), selectorOrden()), ordenar(resto).map(x => tarjeta(x, () => ir('detalle', { id: x.id }))),
-    meses.length > 0 && [h('h2', null, 'Archivo'), meses.map(k => h('button', { class: 'tarjeta', onclick: () => ir('archivo', { mes: k }) }, h('div', { class: 'arriba' }, h('b', null, nombreMes(k)), h('span', { class: 'chico' }, cuantas(m.filter(x => archivada(x) && mesDe(x) === k).length) + ' ›'))))],
-    !m.length && !locales.length && h('div', { class: 'nota' }, h('p', null, datos ? 'Todavía no has enviado facturas.' : 'Cargando…')),
+    vistaArchivo(!resto.length),
+    !m.length && !locales.length && !mesesArchivo().length && h('div', { class: 'nota' }, h('p', null, datos ? 'Todavía no has enviado facturas.' : 'Cargando…')),
     h('button', { class: 'texto', onclick: () => { if (confirm('¿Salir de la app en este teléfono? Necesitarás tu código para volver a entrar.')) { sesion.set(null); olvidar(); pintar(); } } }, 'Salir (' + sesion.get().nombre + ')')];
 }
 // Fotos: primero la copia del teléfono; si no está, el servidor, y se guarda para la próxima vez.
@@ -326,7 +352,7 @@ async function adelantar() {
   try { for (const x of [...(datos.revision || []).slice(0, 10), ...datos.mias.slice(0, 6)]) for (const f of x.fotos) { if (document.hidden || sesion.get()?.sesion !== quien) return; await vistaDe(x.id, f).catch(() => {}); } }
   finally { adelantando = false; }
 }
-function olvidar() { datos = null; localStorage.removeItem('lista'); listas.forEach(u => URL.revokeObjectURL(u)); listas.clear(); vistas.clear(); guardadas.vaciar(); }
+function olvidar() { datos = null; localStorage.removeItem('lista'); listas.forEach(u => URL.revokeObjectURL(u)); listas.clear(); vistas.clear(); archivos.clear(); mesAbierto = ''; guardadas.vaciar(); }
 function ampliar(img) {
   if (!img) return;
   const grande = h('img', { src: img.src, alt: img.alt }), d = h('dialog', { class: 'ampliada', onclose: () => d.remove() }, h('div', { class: 'lamina' }, grande), h('button', { class: 'fuerte', onclick: () => d.close() }, 'Cerrar'));
@@ -335,16 +361,16 @@ function ampliar(img) {
 }
 const visor = x => h('div', { class: 'visor' }, x.fotos.map((f, i) => h('button', { 'aria-label': `Ampliar foto ${i + 1} de ${x.fotos.length}`, onclick: e => (e.currentTarget.querySelector('img') ? ampliar(e.currentTarget.querySelector('img')) : e.currentTarget.replaceChildren(imagen(x.id, f, `Foto ${i + 1} de ${x.fotos.length}`))) }, imagen(x.id, f, `Foto ${i + 1} de ${x.fotos.length}`))));
 function vistaDetalle() {
-  const x = datos?.mias.find(y => y.id === ruta.id);
+  const x = datos?.mias.find(y => y.id === ruta.id) || (ruta.mes && archivos.get(ruta.mes)?.find(y => y.id === ruta.id));
   if (!x) return [h('h1', null, 'Factura'), h('p', { class: 'sub' }, datos ? 'No se encuentra esa factura.' : 'Cargando…'), h('button', { class: 'texto', onclick: () => ir('mias') }, 'Ver mis facturas')];
   const mezcla = /comprobantes distintos/.test(x.razon);
-  return [h('button', { class: 'texto', onclick: volver }, '‹ ' + (ruta.mes ? nombreMes(ruta.mes) : 'Mis facturas')), h('h1', null, x.empresa || 'Factura'), h('p', null, sello(x.estado)), x.razon && h('div', { class: 'nota' }, h('p', null, x.razon)),
+  return [h('button', { class: 'texto', onclick: volver }, '‹ Mis facturas'), h('h1', null, x.empresa || 'Factura'), h('p', null, sello(x.estado)), x.razon && h('div', { class: 'nota' }, h('p', null, x.razon)),
     x.estado === FOTO && !(mezcla && x.fotos.length > 1) && h('button', { class: 'fuerte aparte', onclick: accion(async () => {
       if (borrador.facturas.length && borrador.facturas[0].envio !== x.id && !confirm('Tienes facturas sin enviar. ¿Descartarlas y corregir esta?')) return;
       borrador = { ...vacio(), modo: 'corregir', razon: x.razon, facturas: [factura(x.fotos.map(f => ({ id: f, subida: true })), { nota: x.nota || '', envio: x.id })] }; await guardarBorrador(); ir('nueva');
     }) }, 'Tomar otra foto'),
-    x.fotos.length > 1 && [...PENDIENTES, 'En revisión'].every(e => e !== x.estado) && h('button', { class: (mezcla ? 'fuerte' : 'borde') + ' aparte', onclick: accion(() => separarEnviada(x)) }, 'Separar en facturas distintas'),
-    visor(x), h('div', { class: 'nota' }, h('dl', null, [['Fecha', fecha(x.fecha)], ['NCF', x.ncf], ['Total', monto(x.total)], ['Enviada', cuando(x.creado)], ['Nota', x.nota]].filter(p => p[1]).map(p => [h('dt', null, p[0]), h('dd', null, p[1])])))];
+    x.fotos.length > 1 && x.mia !== false && [...PENDIENTES, 'En revisión'].every(e => e !== x.estado) && h('button', { class: (mezcla ? 'fuerte' : 'borde') + ' aparte', onclick: accion(() => separarEnviada(x)) }, 'Separar en facturas distintas'),
+    visor(x), h('div', { class: 'nota' }, h('dl', null, [['Fecha', fecha(x.fecha)], ['NCF', x.ncf], ['Total', monto(x.total)], ['Enviada', cuando(x.creado)], ['La subió', x.por], ['Nota', x.nota]].filter(p => p[1]).map(p => [h('dt', null, p[0]), h('dd', null, p[1])])))];
 }
 
 // ---------- Revisión y equipo (administrador) ----------
@@ -392,7 +418,7 @@ function vistaEquipo() {
 const ICONO = { nueva: 'M4 8h3l2-3h6l2 3h3v11H4zM12 10a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7', mias: 'M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6', revision: 'M4 12l5 5L20 6' };
 function pintarBarra() {
   const s = sesion.get(); $barra.hidden = !s || ruta.v === 'avisos'; if ($barra.hidden) return;
-  const act = { detalle: 'mias', archivo: 'mias', revisar: 'revision', equipo: 'revision' }[ruta.v] || ruta.v;
+  const act = { detalle: 'mias', revisar: 'revision', equipo: 'revision' }[ruta.v] || ruta.v;
   const cuenta = { mias: (datos?.mias || []).filter(x => x.estado === FOTO).length + enCola.filter(x => x.error).length, revision: datos?.revision?.length };
   $barra.replaceChildren(...[['nueva', 'Nueva'], ['mias', 'Mis facturas'], s.admin && ['revision', 'Revisión']].filter(Boolean).map(([v, t]) => {
     return h('button', { 'aria-current': v === act && 'page', onclick: () => ir(v) }, dibujo(ICONO[v]), t, cuenta[v] > 0 && h('i', null, String(cuenta[v])));
@@ -400,7 +426,7 @@ function pintarBarra() {
 }
 /** auto: refresco periódico, que no debe borrar lo que se está escribiendo. */
 function pintar(auto) {
-  const VISTAS = { nueva: vistaNueva, mias: vistaMias, archivo: vistaArchivo, detalle: vistaDetalle, revision: vistaRevision, revisar: vistaRevisar, equipo: vistaEquipo, avisos: vistaAvisos };
+  const VISTAS = { nueva: vistaNueva, mias: vistaMias, detalle: vistaDetalle, revision: vistaRevision, revisar: vistaRevisar, equipo: vistaEquipo, avisos: vistaAvisos };
   const v = !sesion.get() ? (iOS && !instalada && !sessionStorage.getItem('navegador') ? vistaInstalar : vistaEntrar) : VISTAS[ruta.v];
   if (auto && $vista.contains(document.activeElement) && document.activeElement.matches('input:not([type=file]), select')) return;
   $vista.replaceChildren(...v().flat(9).filter(Boolean)); pintarBarra();
@@ -416,7 +442,7 @@ addEventListener('touchstart', e => {
   if (e.touches.length !== 1 || document.querySelector('dialog.escaner')) { if (g) soltar(); return; }
   const t = e.touches[0], foto = document.querySelector('dialog.ampliada');
   if (t.clientX <= 28 && (foto || atras())) g = { modo: 'atras', x: t.clientX, y: t.clientY, foto };
-  else if (!foto && scrollY <= 0 && ['mias', 'archivo', 'revision', 'detalle'].includes(ruta.v)) g = { modo: 'tirar', x: t.clientX, y: t.clientY };
+  else if (!foto && scrollY <= 0 && ['mias', 'revision', 'detalle'].includes(ruta.v)) g = { modo: 'tirar', x: t.clientX, y: t.clientY };
 }, { passive: true });
 addEventListener('touchmove', e => {
   if (!g) return;
