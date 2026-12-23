@@ -73,14 +73,16 @@ async function refrescar() {
   enCola = (await local.todos()).filter(x => x.id !== 'borrador');
   try {
     datos = await api('lista'); sinRed = false;
+    archivos.forEach((xs, mes) => { if (datos.archivo?.find(x => x.mes === mes)?.n !== xs.length) archivos.delete(mes); }); // cambió: se vuelve a pedir
     const s = sesion.get(); if (s && s.admin !== datos.admin) sesion.set({ ...s, admin: datos.admin }); // los permisos pueden cambiar después de entrar
     localStorage.setItem('lista', JSON.stringify(datos)); } catch (e) { if (e.codigo === 'red') sinRed = true; }
   if (quieta || ruta.v === 'nueva') pintarBarra(); else pintar(true);
+  if (ruta.v === 'mias' && mesAbierto && !delMes(mesAbierto)) traerMes(mesAbierto).catch(() => {});
   adelantar();
 }
 async function actualizar() {
   await subirCola(); await refrescar();
-  if (!sinRed) { for (const k of [...archivos.keys()]) if (k !== mesAbierto) archivos.delete(k); if (mesAbierto && datos?.archivo) await traerMes(mesAbierto).catch(() => {}); }
+  if (!sinRed) { for (const k of [...archivos.keys()]) if (k !== mesAbierto) archivos.delete(k); if (mesAbierto && enServidor(mesAbierto)) await traerMes(mesAbierto).catch(() => {}); }
   decir(sinRed ? 'No hay conexión. Intenta de nuevo.' : 'Actualizado.'); }
 const titulo = t => h('div', { class: 'titulo' }, h('h1', null, t), h('button', { class: 'icono', 'aria-label': 'Actualizar', onclick: accion(async e => { const b = e.currentTarget; b.classList.add('gira'); try { await actualizar(); } finally { b.classList.remove('gira'); } }) }, dibujo('M20 11a8 8 0 1 0-2.3 6.3M20 4v7h-7')));
 // Orden de "Mis facturas": lo elige cada persona y se recuerda en su teléfono.
@@ -277,22 +279,36 @@ const mesDe = x => (x.fecha || fecha8601(x.creado)).slice(0, 7);
 const fecha8601 = iso => { const d = new Date(iso); return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map(n => String(n).padStart(2, '0')).join('-'); };
 /** Primer mes que sigue en la lista principal. */
 const mesVigente = () => { const h = new Date(); return fecha8601(new Date(h.getFullYear(), h.getMonth() - (h.getDate() > 15 ? 0 : 1), 1)).slice(0, 7); };
-/** Una factura vieja recién subida se queda 7 días a la vista, para que nadie crea que desapareció. */
-const archivada = x => !ABIERTAS.includes(x.estado) && mesDe(x) < mesVigente() && Date.now() - new Date(x.creado) > 7 * 864e5;
+const archivada = x => !ABIERTAS.includes(x.estado) && mesDe(x) < mesVigente();
 const nombreMes = m => { const t = new Date(m + '-15T12:00:00').toLocaleDateString('es-DO', { month: 'long', year: 'numeric' }); return t[0].toUpperCase() + t.slice(1); };
 const cuantas = n => n + (n === 1 ? ' factura' : ' facturas');
 const archivos = new Map(); // mes -> facturas ya traídas del servidor
 let mesAbierto = '';
-/** Meses del archivo. Con el servidor anterior se calculan con lo que hay en el teléfono. */
+const enServidor = mes => (datos?.archivo || []).some(x => x.mes === mes);
+/** Meses del archivo: los que informa el servidor más lo ya archivable que venga en la lista propia. */
 function mesesArchivo() {
-  if (datos?.archivo) return datos.archivo;
-  const n = {}; (datos?.mias || []).filter(archivada).forEach(x => { n[mesDe(x)] = (n[mesDe(x)] || 0) + 1; });
+  const n = Object.fromEntries((datos?.archivo || []).map(x => [x.mes, x.n])); (datos?.mias || []).filter(archivada).forEach(x => { n[mesDe(x)] = (n[mesDe(x)] || 0) + 1; });
   return Object.keys(n).sort().reverse().map(mes => ({ mes, n: n[mes] }));
 }
-const delMes = mes => (datos?.archivo ? archivos.get(mes) : (datos?.mias || []).filter(x => archivada(x) && mesDe(x) === mes));
+/** Facturas de un mes; undefined mientras falte traerlas del servidor. */
+function delMes(mes) {
+  if (enServidor(mes) && !archivos.has(mes)) return undefined;
+  const xs = [...(datos?.mias || []).filter(x => archivada(x) && mesDe(x) === mes), ...(archivos.get(mes) || [])];
+  return [...new Map(xs.map(x => [x.id, x])).values()];
+}
 async function traerMes(mes) {
   const r = (await api('archivo', { mes })).facturas;
   archivos.set(mes, r); if (ruta.v === 'mias' && mesAbierto === mes) pintar(true);
+}
+/** Una notificación puede ser de una factura que ya está en el Archivo: se busca mes por mes. */
+async function buscarEnArchivo(aqui) {
+  const visto = JSON.stringify(datos?.archivo || []);
+  if (aqui.visto === visto) return; aqui.visto = visto;
+  for (const { mes } of datos?.archivo || []) {
+    if (!archivos.has(mes)) archivos.set(mes, (await api('archivo', { mes })).facturas);
+    if (archivos.get(mes).some(x => x.id === aqui.id)) { aqui.mes = mes; break; }
+  }
+  aqui.fin = visto; if (ruta === aqui) pintar();
 }
 /** Abre un mes y cierra el que estuviera abierto, sin que se mueva de lugar el que se tocó. */
 function alternarMes(mes) {
@@ -362,7 +378,8 @@ function ampliar(img) {
 const visor = x => h('div', { class: 'visor' }, x.fotos.map((f, i) => h('button', { 'aria-label': `Ampliar foto ${i + 1} de ${x.fotos.length}`, onclick: e => (e.currentTarget.querySelector('img') ? ampliar(e.currentTarget.querySelector('img')) : e.currentTarget.replaceChildren(imagen(x.id, f, `Foto ${i + 1} de ${x.fotos.length}`))) }, imagen(x.id, f, `Foto ${i + 1} de ${x.fotos.length}`))));
 function vistaDetalle() {
   const x = datos?.mias.find(y => y.id === ruta.id) || (ruta.mes && archivos.get(ruta.mes)?.find(y => y.id === ruta.id));
-  if (!x) return [h('h1', null, 'Factura'), h('p', { class: 'sub' }, datos ? 'No se encuentra esa factura.' : 'Cargando…'), h('button', { class: 'texto', onclick: () => ir('mias') }, 'Ver mis facturas')];
+  if (!x) buscarEnArchivo(ruta).catch(() => {});
+  if (!x) return [h('h1', null, 'Factura'), h('p', { class: 'sub' }, datos && ruta.fin === JSON.stringify(datos.archivo || []) ? 'No se encuentra esa factura.' : 'Cargando…'), h('button', { class: 'texto', onclick: () => ir('mias') }, 'Ver mis facturas')];
   const mezcla = /comprobantes distintos/.test(x.razon);
   return [h('button', { class: 'texto', onclick: volver }, '‹ Mis facturas'), h('h1', null, x.empresa || 'Factura'), h('p', null, sello(x.estado)), x.razon && h('div', { class: 'nota' }, h('p', null, x.razon)),
     x.estado === FOTO && !(mezcla && x.fotos.length > 1) && h('button', { class: 'fuerte aparte', onclick: accion(async () => {
