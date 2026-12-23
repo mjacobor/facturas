@@ -39,8 +39,8 @@ const accion = f => async ev => {
 const alturas = {};
 function ir(v, extra) { alturas[ruta.v] = scrollY; ruta = { v, ...extra }; quieta = false; pintar(); scrollTo(0, 0); }
 /** Pantalla anterior de cada vista interior; la usan el botón y el gesto desde el borde. */
-const atras = () => (({ detalle: 'mias', revisar: 'revision', equipo: 'revision' })[ruta.v] || (ruta.v === 'nueva' && borrador.modo !== 'nueva' ? 'mias' : null));
-function volver() { const v = atras(); if (!v) return; if (ruta.v === 'equipo') codigoNuevo = equipo = null; const y = alturas[v] || 0; ir(v); scrollTo(0, y); }
+const atras = () => (({ detalle: ruta.mes ? 'archivo' : 'mias', archivo: 'mias', revisar: 'revision', equipo: 'revision' })[ruta.v] || (ruta.v === 'nueva' && borrador.modo !== 'nueva' ? 'mias' : null));
+function volver() { const v = atras(); if (!v) return; if (ruta.v === 'equipo') codigoNuevo = equipo = null; const y = alturas[v] || 0; ir(v, v === 'archivo' && { mes: ruta.mes }); scrollTo(0, y); }
 
 // ---------- Subidas ----------
 let subiendo = false;
@@ -203,7 +203,7 @@ async function escanear(f) {
     const claves = await leerQR(c, n, 1);
     if (!sigue) return;
     if (claves.length !== 1 && !asi) {
-      if (Date.now() - inicio > 12000 && usar.hidden) { usar.hidden = false; guia.textContent = 'Aplana el papel y evita reflejos. Si se ve nítido y no lo lee, toca «Usar esta imagen» y lo intentará la Mac.'; }
+      if (Date.now() - inicio > 7000 && usar.hidden) { usar.hidden = false; guia.textContent = 'Aplana el papel y evita reflejos. Si se ve nítido y no lo lee, toca «Usar esta imagen» y lo intentará la Mac.'; }
       continue;
     }
     const otra = borrador.facturas.findIndex(y => claves.length && y !== f && clavesDe(y).includes(claves[0]));
@@ -267,8 +267,24 @@ function tarjeta(x, clic) {
   return h('button', { class: 'tarjeta', onclick: clic }, h('div', { class: 'arriba' }, h('b', null, x.empresa || 'Subida el ' + fecha(x.creado)), h('span', { class: 'monto' }, monto(x.total))),
     h('div', { class: 'chico' }, [x.fecha ? 'Factura del ' + breve(x.fecha) : PENDIENTES.includes(x.estado) && 'La fecha de la factura aparece al validarla', x.empresa && 'Subida el ' + breve(x.creado), !x.empresa && x.nota, x.por && 'La subió ' + x.por].filter(Boolean).join(' · ')), sello(x.estado), x.razon && h('p', { class: 'razon' }, x.razon));
 }
+// ---------- Archivo por mes ----------
+// Desde el día 16, lo ya resuelto del mes anterior (según la fecha de la factura) sale de la lista principal.
+const ABIERTAS = [FOTO, 'En revisión', ...PENDIENTES];
+const mesDe = x => (x.fecha || fecha8601(x.creado)).slice(0, 7);
+const fecha8601 = iso => { const d = new Date(iso); return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map(n => String(n).padStart(2, '0')).join('-'); };
+/** Primer mes que sigue en la lista principal. */
+const mesVigente = () => { const h = new Date(); return fecha8601(new Date(h.getFullYear(), h.getMonth() - (h.getDate() > 15 ? 0 : 1), 1)).slice(0, 7); };
+/** Una factura vieja recién subida se queda 7 días a la vista, para que nadie crea que desapareció. */
+const archivada = x => !ABIERTAS.includes(x.estado) && mesDe(x) < mesVigente() && Date.now() - new Date(x.creado) > 7 * 864e5;
+const nombreMes = m => { const t = new Date(m + '-15T12:00:00').toLocaleDateString('es-DO', { month: 'long', year: 'numeric' }); return t[0].toUpperCase() + t.slice(1); };
+const cuantas = n => n + (n === 1 ? ' factura' : ' facturas');
+function vistaArchivo() {
+  const xs = (datos?.mias || []).filter(x => archivada(x) && mesDe(x) === ruta.mes);
+  return [h('button', { class: 'texto', onclick: volver }, '‹ Mis facturas'), h('h1', null, nombreMes(ruta.mes)), h('div', { class: 'titulo orden' }, h('p', { class: 'sub' }, cuantas(xs.length)), selectorOrden()),
+    ordenar(xs).map(x => tarjeta(x, () => ir('detalle', { id: x.id, mes: ruta.mes })))];
+}
 function vistaMias() {
-  const m = datos?.mias || [], atender = m.filter(x => x.estado === FOTO), resto = m.filter(x => x.estado !== FOTO), espera = m.some(x => PENDIENTES.includes(x.estado));
+  const m = datos?.mias || [], atender = m.filter(x => x.estado === FOTO), resto = m.filter(x => x.estado !== FOTO && !archivada(x)), meses = [...new Set(m.filter(archivada).map(mesDe))].sort().reverse(), espera = m.some(x => PENDIENTES.includes(x.estado));
   const dormida = espera && (!datos.mac || Date.now() - new Date(datos.mac) > 15 * 6e4), locales = enCola.filter(x => !m.some(y => y.id === x.id && y.estado !== FOTO));
   return [titulo('Mis facturas'), h('p', { class: 'sub' }, sinRed ? 'Sin conexión. Lo pendiente se sube al volver la señal.' : 'Las que tienen problemas aparecen primero.'),
     puedeAvisar() && datos && !datos.avisos && h('div', { class: 'nota' }, h('p', null, 'Los avisos están apagados en este teléfono.'), h('button', { class: 'borde', onclick: accion(async () => { await activarAvisos(); pintar(); }) }, 'Activar avisos')),
@@ -278,6 +294,7 @@ function vistaMias() {
       x.error && [h('p', { class: 'razon' }, x.error), h('div', { class: 'fila sep' }, h('button', { class: 'borde', onclick: accion(async () => { delete x.error; await local.guardar(x); subirCola(); }) }, 'Reintentar'),
         h('button', { class: 'borde peligro', onclick: accion(async () => { if (confirm('¿Borrar estas fotos del teléfono?')) { await local.borrar(x.id); await refrescar(); } }) }, 'Borrar'))])),
     resto.length > 0 && h('div', { class: 'titulo orden' }, h('h2', null, atender.length ? 'Las demás' : 'Enviadas'), selectorOrden()), ordenar(resto).map(x => tarjeta(x, () => ir('detalle', { id: x.id }))),
+    meses.length > 0 && [h('h2', null, 'Archivo'), meses.map(k => h('button', { class: 'tarjeta', onclick: () => ir('archivo', { mes: k }) }, h('div', { class: 'arriba' }, h('b', null, nombreMes(k)), h('span', { class: 'chico' }, cuantas(m.filter(x => archivada(x) && mesDe(x) === k).length) + ' ›'))))],
     !m.length && !locales.length && h('div', { class: 'nota' }, h('p', null, datos ? 'Todavía no has enviado facturas.' : 'Cargando…')),
     h('button', { class: 'texto', onclick: () => { if (confirm('¿Salir de la app en este teléfono? Necesitarás tu código para volver a entrar.')) { sesion.set(null); olvidar(); pintar(); } } }, 'Salir (' + sesion.get().nombre + ')')];
 }
@@ -321,7 +338,7 @@ function vistaDetalle() {
   const x = datos?.mias.find(y => y.id === ruta.id);
   if (!x) return [h('h1', null, 'Factura'), h('p', { class: 'sub' }, datos ? 'No se encuentra esa factura.' : 'Cargando…'), h('button', { class: 'texto', onclick: () => ir('mias') }, 'Ver mis facturas')];
   const mezcla = /comprobantes distintos/.test(x.razon);
-  return [h('button', { class: 'texto', onclick: volver }, '‹ Mis facturas'), h('h1', null, x.empresa || 'Factura'), h('p', null, sello(x.estado)), x.razon && h('div', { class: 'nota' }, h('p', null, x.razon)),
+  return [h('button', { class: 'texto', onclick: volver }, '‹ ' + (ruta.mes ? nombreMes(ruta.mes) : 'Mis facturas')), h('h1', null, x.empresa || 'Factura'), h('p', null, sello(x.estado)), x.razon && h('div', { class: 'nota' }, h('p', null, x.razon)),
     x.estado === FOTO && !(mezcla && x.fotos.length > 1) && h('button', { class: 'fuerte aparte', onclick: accion(async () => {
       if (borrador.facturas.length && borrador.facturas[0].envio !== x.id && !confirm('Tienes facturas sin enviar. ¿Descartarlas y corregir esta?')) return;
       borrador = { ...vacio(), modo: 'corregir', razon: x.razon, facturas: [factura(x.fotos.map(f => ({ id: f, subida: true })), { nota: x.nota || '', envio: x.id })] }; await guardarBorrador(); ir('nueva');
@@ -375,7 +392,7 @@ function vistaEquipo() {
 const ICONO = { nueva: 'M4 8h3l2-3h6l2 3h3v11H4zM12 10a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7', mias: 'M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6', revision: 'M4 12l5 5L20 6' };
 function pintarBarra() {
   const s = sesion.get(); $barra.hidden = !s || ruta.v === 'avisos'; if ($barra.hidden) return;
-  const act = { detalle: 'mias', revisar: 'revision', equipo: 'revision' }[ruta.v] || ruta.v;
+  const act = { detalle: 'mias', archivo: 'mias', revisar: 'revision', equipo: 'revision' }[ruta.v] || ruta.v;
   const cuenta = { mias: (datos?.mias || []).filter(x => x.estado === FOTO).length + enCola.filter(x => x.error).length, revision: datos?.revision?.length };
   $barra.replaceChildren(...[['nueva', 'Nueva'], ['mias', 'Mis facturas'], s.admin && ['revision', 'Revisión']].filter(Boolean).map(([v, t]) => {
     return h('button', { 'aria-current': v === act && 'page', onclick: () => ir(v) }, dibujo(ICONO[v]), t, cuenta[v] > 0 && h('i', null, String(cuenta[v])));
@@ -383,7 +400,7 @@ function pintarBarra() {
 }
 /** auto: refresco periódico, que no debe borrar lo que se está escribiendo. */
 function pintar(auto) {
-  const VISTAS = { nueva: vistaNueva, mias: vistaMias, detalle: vistaDetalle, revision: vistaRevision, revisar: vistaRevisar, equipo: vistaEquipo, avisos: vistaAvisos };
+  const VISTAS = { nueva: vistaNueva, mias: vistaMias, archivo: vistaArchivo, detalle: vistaDetalle, revision: vistaRevision, revisar: vistaRevisar, equipo: vistaEquipo, avisos: vistaAvisos };
   const v = !sesion.get() ? (iOS && !instalada && !sessionStorage.getItem('navegador') ? vistaInstalar : vistaEntrar) : VISTAS[ruta.v];
   if (auto && $vista.contains(document.activeElement) && document.activeElement.matches('input:not([type=file]), select')) return;
   $vista.replaceChildren(...v().flat(9).filter(Boolean)); pintarBarra();
@@ -399,7 +416,7 @@ addEventListener('touchstart', e => {
   if (e.touches.length !== 1 || document.querySelector('dialog.escaner')) { if (g) soltar(); return; }
   const t = e.touches[0], foto = document.querySelector('dialog.ampliada');
   if (t.clientX <= 28 && (foto || atras())) g = { modo: 'atras', x: t.clientX, y: t.clientY, foto };
-  else if (!foto && scrollY <= 0 && ['mias', 'revision', 'detalle'].includes(ruta.v)) g = { modo: 'tirar', x: t.clientX, y: t.clientY };
+  else if (!foto && scrollY <= 0 && ['mias', 'archivo', 'revision', 'detalle'].includes(ruta.v)) g = { modo: 'tirar', x: t.clientX, y: t.clientY };
 }, { passive: true });
 addEventListener('touchmove', e => {
   if (!g) return;
