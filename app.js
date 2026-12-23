@@ -85,15 +85,8 @@ async function actualizar() {
   if (!sinRed) { for (const k of [...archivos.keys()]) if (k !== mesAbierto) archivos.delete(k); if (mesAbierto && enServidor(mesAbierto)) await traerMes(mesAbierto).catch(() => {}); }
   decir(sinRed ? 'No hay conexión. Intenta de nuevo.' : 'Actualizado.'); }
 const titulo = t => h('div', { class: 'titulo' }, h('h1', null, t), h('button', { class: 'icono', 'aria-label': 'Actualizar', onclick: accion(async e => { const b = e.currentTarget; b.classList.add('gira'); try { await actualizar(); } finally { b.classList.remove('gira'); } }) }, dibujo('M20 11a8 8 0 1 0-2.3 6.3M20 4v7h-7')));
-// Orden de "Mis facturas": lo elige cada persona y se recuerda en su teléfono.
-const ORDENES = { subida: 'Subida', factura: 'Factura' };
-const orden = () => (localStorage.getItem('orden') === 'factura' ? 'factura' : 'subida');
-/** Por fecha de factura, la más reciente primero; las que aún no tienen fecha van arriba. */
-const ordenar = xs => [...xs].sort((a, b) => (orden() === 'factura' && (b.fecha || '9999').localeCompare(a.fecha || '9999')) || b.creado.localeCompare(a.creado));
-function selectorOrden() { // botones y no un <select>: en iPhone el menú nativo no siempre devolvía el cambio
-  return h('div', { class: 'dos', role: 'group', 'aria-label': 'Ordenar por fecha de' }, Object.entries(ORDENES).map(([v, t]) =>
-    h('button', { 'aria-pressed': String(v === orden()), 'aria-label': 'Fecha de ' + t.toLowerCase(), onclick: () => { localStorage.setItem('orden', v); pintar(); } }, t)));
-}
+/** La subida más reciente primero. */
+const ordenar = xs => [...xs].sort((a, b) => b.creado.localeCompare(a.creado));
 
 // ---------- Entrada ----------
 function vistaInstalar() {
@@ -269,7 +262,7 @@ const color = e => (e === 'Registrada' ? 'ok' : [FOTO, 'En revisión'].includes(
 const sello = e => h('span', { class: 'sello ' + color(e) }, e);
 function tarjeta(x, clic) {
   return h('button', { class: 'tarjeta', onclick: clic }, h('div', { class: 'arriba' }, h('b', null, x.empresa || 'Subida el ' + fecha(x.creado)), h('span', { class: 'monto' }, monto(x.total))),
-    h('div', { class: 'chico' }, [x.fecha ? 'Factura del ' + breve(x.fecha) : PENDIENTES.includes(x.estado) && 'La fecha de la factura aparece al validarla', x.empresa && 'Subida ' + (orden() === 'subida' ? cuando(x.creado) : 'el ' + breve(x.creado)), !x.empresa && x.nota, x.por && 'La subió ' + x.por].filter(Boolean).join(' · ')), sello(x.estado), x.razon && h('p', { class: 'razon' }, x.razon));
+    h('div', { class: 'chico' }, [x.fecha ? 'Factura del ' + breve(x.fecha) : PENDIENTES.includes(x.estado) && 'La fecha de la factura aparece al validarla', x.empresa && 'Subida ' + cuando(x.creado), !x.empresa && x.nota, x.por && 'La subió ' + x.por].filter(Boolean).join(' · ')), sello(x.estado), x.razon && h('p', { class: 'razon' }, x.razon));
 }
 // ---------- Archivo por mes ----------
 // Desde el día 16, lo ya resuelto del mes anterior (según la fecha de la factura) sale de la lista principal.
@@ -315,9 +308,9 @@ function alternarMes(mes) {
   mesAbierto = mesAbierto === mes ? '' : mes; pintar(); scrollBy(0, lugar() - antes);
   if (mesAbierto && !delMes(mes)) traerMes(mes).catch(e => { if (mesAbierto === mes) { mesAbierto = ''; pintar(); } decir(e.message); });
 }
-function vistaArchivo(conOrden) {
+function vistaArchivo() {
   const meses = mesesArchivo();
-  return meses.length > 0 && [h('div', { class: 'titulo orden' }, h('h2', null, 'Archivo'), conOrden && selectorOrden()), meses.map(({ mes, n }) => {
+  return meses.length > 0 && [h('h2', null, 'Archivo'), meses.map(({ mes, n }) => {
     const abierto = mes === mesAbierto, xs = abierto && delMes(mes);
     return h('section', { class: 'mes' }, h('button', { class: 'tarjeta', id: 'mes-' + mes, 'aria-expanded': String(abierto), onclick: () => alternarMes(mes) },
       h('div', { class: 'arriba' }, h('b', null, nombreMes(mes)), h('span', { class: 'chico' }, cuantas(n), dibujo('M6 9l6 6 6-6')))),
@@ -334,8 +327,8 @@ function vistaMias() {
     locales.map(x => h('div', { class: 'tarjeta' }, h('b', null, 'Guardada el ' + fecha(x.creado)), x.nota && h('div', { class: 'chico' }, x.nota), h('div', null, sello(x.error ? 'Sin subir' : 'Subiendo')),
       x.error && [h('p', { class: 'razon' }, x.error), h('div', { class: 'fila sep' }, h('button', { class: 'borde', onclick: accion(async () => { delete x.error; await local.guardar(x); subirCola(); }) }, 'Reintentar'),
         h('button', { class: 'borde peligro', onclick: accion(async () => { if (confirm('¿Borrar estas fotos del teléfono?')) { await local.borrar(x.id); await refrescar(); } }) }, 'Borrar'))])),
-    resto.length > 0 && h('div', { class: 'titulo orden' }, h('h2', null, atender.length ? 'Las demás' : 'Enviadas'), selectorOrden()), ordenar(resto).map(x => tarjeta(x, () => ir('detalle', { id: x.id }))),
-    vistaArchivo(!resto.length),
+    resto.length > 0 && h('h2', null, atender.length ? 'Las demás' : 'Enviadas'), ordenar(resto).map(x => tarjeta(x, () => ir('detalle', { id: x.id }))),
+    vistaArchivo(),
     !m.length && !locales.length && !mesesArchivo().length && h('div', { class: 'nota' }, h('p', null, datos ? 'Todavía no has enviado facturas.' : 'Cargando…')),
     h('button', { class: 'texto', onclick: () => { if (confirm('¿Salir de la app en este teléfono? Necesitarás tu código para volver a entrar.')) { sesion.set(null); olvidar(); pintar(); } } }, 'Salir (' + sesion.get().nombre + ')')];
 }
@@ -484,6 +477,7 @@ addEventListener('touchcancel', soltar);
 borrador = leerBorrador(await local.leer('borrador').catch(() => null));
 datos = JSON.parse(localStorage.getItem('lista') || 'null');
 if (!sesion.get()) datos = null;
+localStorage.removeItem('orden'); // preferencia de una versión anterior
 addEventListener('sin-sesion', () => { olvidar(); quieta = false; pintar(); });
 addEventListener('online', subirCola);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) subirCola(); });
