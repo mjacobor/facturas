@@ -383,14 +383,16 @@ const visor = x => h('div', { class: 'visor' }, x.fotos.map((f, i) => h('button'
 /** Para lo que sobra: repetidas, pruebas. Lo registrado no se elimina, porque la foto es el respaldo de su fila. */
 function botonEliminar(x) {
   if (!datos?.eliminar || ['Registrada', 'Procesando'].includes(x.estado)) return false;
-  return [h('h2', null, 'Eliminar'), h('p', { class: 'chico' }, 'Si está repetida o ya no hace falta. Desaparece de la app sin avisar a nadie y no cambia la hoja.'),
-    h('button', { class: 'borde peligro', onclick: accion(async () => {
-      if (!confirm('¿Eliminar esta factura de la app? Sus fotos van a la papelera de Drive, donde se pueden recuperar durante 30 días.')) return;
-      await api('eliminar', { envio: x.id });
-      for (const k of ['mias', 'todos', 'revision']) if (datos[k]) datos[k] = datos[k].filter(y => y.id !== x.id);
-      if (ruta.mes) archivos.delete(ruta.mes);
-      decir('Eliminada.'); ir(atras()); refrescar();
-    }) }, 'Eliminar factura')];
+  const hacer = (que, mas, dicho) => accion(async () => {
+    await api(que, { envio: x.id, ...mas() });
+    for (const k of ['mias', 'todos', 'revision']) if (datos[k]) datos[k] = datos[k].filter(y => y.id !== x.id);
+    if (ruta.mes) archivos.delete(ruta.mes);
+    decir(dicho); ir(atras()); refrescar();
+  });
+  if (x.estado === 'Eliminada') return [h('p', { class: 'chico' }, 'Se conserva 60 días desde que se eliminó. Si la recuperas, vuelve al estado que tenía.'), h('button', { class: 'borde', onclick: hacer('recuperar', () => ({}), 'Recuperada.') }, 'Recuperar factura')];
+  const razon = h('input', { placeholder: 'Ej.: ya estaba registrada', maxlength: 300, oninput: () => { if (ruta.v === 'detalle') quieta = !!razon.value; } }); // no repintar mientras se escribe
+  return [h('h2', null, 'Eliminar'), h('p', { class: 'chico' }, 'Si está repetida o ya no hace falta. No cambia la hoja ni envía avisos. Se conserva 60 días en Equipo.'),
+    h('label', { class: 'campo' }, 'Razón, la ven los administradores', razon), h('button', { class: 'borde peligro', onclick: hacer('eliminar', () => ({ razon: razon.value }), 'Eliminada.') }, 'Eliminar factura')];
 }
 function vistaDetalle() {
   const x = datos?.mias.find(y => y.id === ruta.id) || datos?.todos?.find(y => y.id === ruta.id) || (ruta.mes && archivos.get(ruta.mes)?.find(y => y.id === ruta.id));
@@ -398,20 +400,21 @@ function vistaDetalle() {
   if (!x) return [h('h1', null, 'Factura'), h('p', { class: 'sub' }, datos && ruta.fin === JSON.stringify(datos.archivo || []) ? 'No se encuentra esa factura.' : 'Cargando…'), h('button', { class: 'texto', onclick: () => ir('mias') }, 'Ver mis facturas')];
   const mezcla = /comprobantes distintos/.test(x.razon);
   const ajena = x.mia === false;
-  return [botonVolver(), h('h1', null, x.empresa || 'Factura'), h('p', null, sello(rotulo(x.estado))), x.razon && h('div', { class: 'nota' }, h('p', null, x.razon)),
+  return [botonVolver(), h('h1', null, x.empresa || 'Factura'), h('p', null, sello(rotulo(x.estado))), x.razon && h('div', { class: 'nota' }, h('p', null, x.razon)), x.problema && h('div', { class: 'nota' }, h('p', null, tuvo(x))),
     ajena && [FOTO, 'Borrador'].includes(x.estado) && h('p', { class: 'sub' }, x.estado === FOTO ? `La nueva foto la envía ${x.por} desde su teléfono.` : `La subida se cortó. Se completa cuando ${x.por} abra la app con conexión.`),
     x.estado === FOTO && !ajena && !(mezcla && x.fotos.length > 1) && h('button', { class: 'fuerte aparte', onclick: accion(async () => {
       if (borrador.facturas.length && borrador.facturas[0].envio !== x.id && !confirm('Tienes facturas sin enviar. ¿Descartarlas y corregir esta?')) return;
       borrador = { ...vacio(), modo: 'corregir', razon: x.razon, facturas: [factura(x.fotos.map(f => ({ id: f, subida: true })), { nota: x.nota || '', envio: x.id })] }; await guardarBorrador(); ir('nueva');
     }) }, 'Tomar otra foto'),
-    x.fotos.length > 1 && !ajena && [...PENDIENTES, 'En revisión'].every(e => e !== x.estado) && h('button', { class: (mezcla ? 'fuerte' : 'borde') + ' aparte', onclick: accion(() => separarEnviada(x)) }, 'Separar en facturas distintas'),
+    x.fotos.length > 1 && !ajena && [...PENDIENTES, 'En revisión', 'Eliminada'].every(e => e !== x.estado) && h('button', { class: (mezcla ? 'fuerte' : 'borde') + ' aparte', onclick: accion(() => separarEnviada(x)) }, 'Separar en facturas distintas'),
     visor(x), h('div', { class: 'nota' }, h('dl', null, [['Fecha', fecha(x.fecha)], ['NCF', x.ncf], ['Total', monto(x.total)], ['Enviada', cuando(x.creado)], ['La subió', x.por], ['Nota', x.nota]].filter(p => p[1]).map(p => [h('dt', null, p[0]), h('dd', null, p[1])]))), botonEliminar(x)];
 }
 
 // ---------- Todo el equipo (administrador) ----------
 const rotulo = e => (e === 'Borrador' ? 'Subida incompleta' : e);
 const GRUPOS = [['Necesitan otra foto', [FOTO]], ['En revisión', ['En revisión']], ['En proceso', PENDIENTES], ['Subidas incompletas', ['Borrador']]];
-const CERRADAS = [['Rechazadas, duplicadas y descartadas', ['Rechazada', 'Duplicada', 'Descartada']], ['Registradas', ['Registrada']]];
+const CERRADAS = [['Corregidas y registradas', ['Registrada']], ['Rechazadas, duplicadas y descartadas', ['Rechazada', 'Duplicada', 'Descartada']], ['Eliminadas', ['Eliminada']]];
+const tuvo = x => 'Problema que tuvo: ' + x.problema;
 let grupoAbierto = '';
 /** Desde cuándo está en ese estado: sirve para ver qué lleva días sin moverse. */
 function demora(iso) {
@@ -419,16 +422,16 @@ function demora(iso) {
   return dias < 1 ? 'desde hoy' : dias === 1 ? 'desde ayer' : `desde hace ${dias} días`;
 }
 function vistaTodas() {
-  const t = datos?.todos || [], de = es => t.filter(x => es.includes(x.estado)), abrirla = x => ir(x.estado === 'En revisión' ? 'revisar' : 'detalle', { id: x.id, de: 'todas' });
-  const carta = x => tarjeta({ ...x, estado: rotulo(x.estado), por: x.mia ? '' : x.por, tuya: x.mia }, () => abrirla(x), !CERRADAS.some(([, es]) => es.includes(x.estado)) && demora(x.actualizado));
+  const t = (datos?.todos || []).filter(x => x.estado !== 'Registrada' || x.problema), de = es => t.filter(x => es.includes(x.estado)), abrirla = x => ir(x.estado === 'En revisión' ? 'revisar' : 'detalle', { id: x.id, de: 'todas' });
+  const carta = x => tarjeta({ ...x, estado: rotulo(x.estado), razon: x.razon || (x.problema && tuvo(x)), por: x.mia ? '' : x.por, tuya: x.mia }, () => abrirla(x), !CERRADAS.some(([, es]) => es.includes(x.estado)) && demora(x.actualizado));
   const pendientes = GRUPOS.map(([n, es]) => [n, de(es).sort((a, b) => a.actualizado.localeCompare(b.actualizado))]).filter(g => g[1].length);
   return [titulo('Todo el equipo'), h('p', { class: 'sub' }, sinRed ? 'Sin conexión. Esto es lo último que se cargó.' : pendientes.length ? 'Primero, lo que lleva más tiempo esperando.' : 'No hay nada pendiente.'),
     pendientes.map(([n, xs]) => [h('h2', null, `${n} (${xs.length})`), xs.map(carta)]),
     h('h2', null, 'Resueltas'), CERRADAS.map(([n, es]) => {
-      const xs = ordenar(de(es)), abierto = grupoAbierto === n;
+      const xs = de(es).sort((a, b) => b.actualizado.localeCompare(a.actualizado)), abierto = grupoAbierto === n;
       return xs.length > 0 && h('section', { class: 'mes' }, h('button', { class: 'tarjeta', 'aria-expanded': String(abierto), onclick: () => { grupoAbierto = abierto ? '' : n; pintar(); } },
         h('div', { class: 'arriba' }, h('b', null, n), h('span', { class: 'chico' }, cuantas(xs.length), dibujo('M6 9l6 6 6-6')))), abierto && h('div', { class: 'delmes' }, xs.map(carta)));
-    }), h('p', { class: 'chico' }, 'Los meses anteriores están en Mis facturas > Archivo.')];
+    }), h('p', { class: 'chico' }, 'Las que tuvieron un problema, durante 60 días desde que se cerraron. Las registradas sin problemas están en la hoja.')];
 }
 
 // ---------- Revisión y equipo (administrador) ----------
