@@ -380,6 +380,18 @@ function ampliar(img) {
   document.body.append(d); d.showModal();
 }
 const visor = x => h('div', { class: 'visor' }, x.fotos.map((f, i) => h('button', { 'aria-label': `Ampliar foto ${i + 1} de ${x.fotos.length}`, onclick: e => (e.currentTarget.querySelector('img') ? ampliar(e.currentTarget.querySelector('img')) : e.currentTarget.replaceChildren(imagen(x.id, f, `Foto ${i + 1} de ${x.fotos.length}`))) }, imagen(x.id, f, `Foto ${i + 1} de ${x.fotos.length}`))));
+/** Para lo que sobra: repetidas, pruebas. Lo registrado no se elimina, porque la foto es el respaldo de su fila. */
+function botonEliminar(x) {
+  if (!datos?.eliminar || ['Registrada', 'Procesando'].includes(x.estado)) return false;
+  return [h('h2', null, 'Eliminar'), h('p', { class: 'chico' }, 'Si está repetida o ya no hace falta. Desaparece de la app sin avisar a nadie y no cambia la hoja.'),
+    h('button', { class: 'borde peligro', onclick: accion(async () => {
+      if (!confirm('¿Eliminar esta factura de la app? Sus fotos van a la papelera de Drive, donde se pueden recuperar durante 30 días.')) return;
+      await api('eliminar', { envio: x.id });
+      for (const k of ['mias', 'todos', 'revision']) if (datos[k]) datos[k] = datos[k].filter(y => y.id !== x.id);
+      if (ruta.mes) archivos.delete(ruta.mes);
+      decir('Eliminada.'); ir(atras()); refrescar();
+    }) }, 'Eliminar factura')];
+}
 function vistaDetalle() {
   const x = datos?.mias.find(y => y.id === ruta.id) || datos?.todos?.find(y => y.id === ruta.id) || (ruta.mes && archivos.get(ruta.mes)?.find(y => y.id === ruta.id));
   if (!x) buscarEnArchivo(ruta).catch(() => {});
@@ -393,7 +405,7 @@ function vistaDetalle() {
       borrador = { ...vacio(), modo: 'corregir', razon: x.razon, facturas: [factura(x.fotos.map(f => ({ id: f, subida: true })), { nota: x.nota || '', envio: x.id })] }; await guardarBorrador(); ir('nueva');
     }) }, 'Tomar otra foto'),
     x.fotos.length > 1 && !ajena && [...PENDIENTES, 'En revisión'].every(e => e !== x.estado) && h('button', { class: (mezcla ? 'fuerte' : 'borde') + ' aparte', onclick: accion(() => separarEnviada(x)) }, 'Separar en facturas distintas'),
-    visor(x), h('div', { class: 'nota' }, h('dl', null, [['Fecha', fecha(x.fecha)], ['NCF', x.ncf], ['Total', monto(x.total)], ['Enviada', cuando(x.creado)], ['La subió', x.por], ['Nota', x.nota]].filter(p => p[1]).map(p => [h('dt', null, p[0]), h('dd', null, p[1])])))];
+    visor(x), h('div', { class: 'nota' }, h('dl', null, [['Fecha', fecha(x.fecha)], ['NCF', x.ncf], ['Total', monto(x.total)], ['Enviada', cuando(x.creado)], ['La subió', x.por], ['Nota', x.nota]].filter(p => p[1]).map(p => [h('dt', null, p[0]), h('dd', null, p[1])]))), botonEliminar(x)];
 }
 
 // ---------- Todo el equipo (administrador) ----------
@@ -444,7 +456,7 @@ function vistaRevisar() {
     campo('descripcion', 'Descripción'), $cat, $val, h('label', { class: 'campo' }, 'Nota (opcional)', nota),
     h('div', { class: 'pila' }, h('button', { class: 'fuerte', onclick: decidir('aprobar', () => ({ datos: { ...Object.fromEntries(Object.entries(c).map(([k, i]) => [k, i.value.trim()])), categoria: cat.value }, validacion: val.value, nota: nota.value }), 'Registrada en la hoja.') }, 'Aprobar y registrar'),
       h('button', { class: 'borde', onclick: decidir('reconsultar', () => ({}), 'Volvió a la cola.') }, 'Consultar de nuevo')),
-    h('h2', null, 'Descartar'), h('label', { class: 'campo' }, 'Razón, se le envía a quien la subió', razon), h('button', { class: 'borde peligro', onclick: decidir('descartar', () => ({ razon: razon.value }), 'Descartada.') }, 'Descartar factura')];
+    h('h2', null, 'Descartar'), h('label', { class: 'campo' }, 'Razón, se le envía a quien la subió', razon), h('button', { class: 'borde peligro', onclick: decidir('descartar', () => ({ razon: razon.value }), 'Descartada.') }, 'Descartar factura'), botonEliminar(x)];
 }
 function vistaFallas() {
   const caja = h('div', { role: 'status' }, h('p', { class: 'sub' }, 'Cargando…'));
