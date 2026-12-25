@@ -115,3 +115,5 @@ html, body { overflow-x: clip; }
 .mes [aria-expanded=true] svg { transform: rotate(180deg); }
 .delmes { padding-left: 12px; margin: 0 0 18px; border-left: 3px solid var(--linea); }
 @media (prefers-reduced-motion: reduce) { .mes svg { transition: none; } }
+.linea { display: flex; align-items: center; gap: 10px; margin-top: 6px; } .linea .sello { margin-top: 0; }
+.mes .arriba > .chico { flex: none; } .dosbotones { display: flex; gap: 14px; flex: none; }

@@ -34,13 +34,25 @@ const url = buf => { const u = URL.createObjectURL(new Blob([buf], { type: 'imag
 /** Evita toques dobles mientras algo está en curso y muestra el error si falla. */
 const accion = f => async ev => {
   const b = ev.currentTarget; if (b.disabled) return; b.disabled = true;
-  try { await f(ev); } catch (e) { decir(e.message || 'Algo falló. Intenta de nuevo.'); } finally { b.disabled = false; }
+  try { await f(ev); } catch (e) { if (e.name !== 'Error') informar(e); decir(e.message || 'Algo falló. Intenta de nuevo.'); } finally { b.disabled = false; }
 };
 const alturas = {};
 function ir(v, extra) { alturas[ruta.v] = scrollY; ruta = { v, ...extra }; quieta = false; pintar(); scrollTo(0, 0); }
 /** Pantalla anterior de cada vista interior; la usan el botón y el gesto desde el borde. */
-const atras = () => (({ detalle: 'mias', revisar: 'revision', equipo: 'revision' })[ruta.v] || (ruta.v === 'nueva' && borrador.modo !== 'nueva' ? 'mias' : null));
+const atras = () => (({ detalle: ruta.de || 'mias', revisar: ruta.de || 'revision', equipo: 'revision', fallas: 'revision' })[ruta.v] || (ruta.v === 'nueva' && borrador.modo !== 'nueva' ? 'mias' : null));
+const TITULOS = { mias: 'Mis facturas', todas: 'Todo el equipo', revision: 'Revisión' };
+const botonVolver = () => h('button', { class: 'texto', onclick: volver }, '‹ ' + TITULOS[atras()]);
 function volver() { const v = atras(); if (!v) return; if (ruta.v === 'equipo') codigoNuevo = equipo = null; const y = alturas[v] || 0; ir(v); scrollTo(0, y); }
+
+// Los errores de la app llegan al registro de fallas del administrador. Cada uno, una vez por sesión.
+const informados = new Set();
+function informar(e) {
+  const t = String(e?.message || e || '').slice(0, 200), donde = String(e?.stack || '').match(/([\w-]+\.js):(\d+)/);
+  if (!t || e?.codigo || informados.has(t) || informados.size > 5 || !sesion.get()) return;
+  informados.add(t); api('reportar', { texto: t + (donde ? ` (${donde[1]}:${donde[2]})` : '') }).catch(() => {});
+}
+addEventListener('error', e => informar(e.error || e.message));
+addEventListener('unhandledrejection', e => informar(e.reason));
 
 // ---------- Subidas ----------
 let subiendo = false;
@@ -258,11 +270,11 @@ function vistaNueva() {
 }
 
 // ---------- Mis facturas ----------
-const color = e => (e === 'Registrada' ? 'ok' : [FOTO, 'En revisión'].includes(e) ? 'ojo' : ['Rechazada', 'Duplicada', 'Descartada', 'Sin subir'].includes(e) ? 'mal' : '');
+const color = e => (e === 'Registrada' ? 'ok' : [FOTO, 'En revisión'].includes(e) ? 'ojo' : ['Rechazada', 'Duplicada', 'Descartada', 'Sin subir', 'Subida incompleta'].includes(e) ? 'mal' : '');
 const sello = e => h('span', { class: 'sello ' + color(e) }, e);
-function tarjeta(x, clic) {
+function tarjeta(x, clic, desde) {
   return h('button', { class: 'tarjeta', onclick: clic }, h('div', { class: 'arriba' }, h('b', null, x.empresa || 'Subida el ' + fecha(x.creado)), h('span', { class: 'monto' }, monto(x.total))),
-    h('div', { class: 'chico' }, [x.fecha ? 'Factura del ' + breve(x.fecha) : PENDIENTES.includes(x.estado) && 'La fecha de la factura aparece al validarla', x.empresa && 'Subida ' + cuando(x.creado), !x.empresa && x.nota, x.por && 'La subió ' + x.por].filter(Boolean).join(' · ')), sello(x.estado), x.razon && h('p', { class: 'razon' }, x.razon));
+    h('div', { class: 'chico' }, [x.fecha ? 'Factura del ' + breve(x.fecha) : PENDIENTES.includes(x.estado) && 'La fecha de la factura aparece al validarla', x.empresa && 'Subida ' + cuando(x.creado), !x.empresa && x.nota, x.tuya ? 'La subiste tú' : x.por && 'La subió ' + x.por].filter(Boolean).join(' · ')), h('div', { class: 'linea' }, sello(x.estado), desde && h('span', { class: 'chico' }, desde)), x.razon && h('p', { class: 'razon' }, x.razon));
 }
 // ---------- Archivo por mes ----------
 // Desde el día 16, lo ya resuelto del mes anterior (según la fecha de la factura) sale de la lista principal.
@@ -369,24 +381,49 @@ function ampliar(img) {
 }
 const visor = x => h('div', { class: 'visor' }, x.fotos.map((f, i) => h('button', { 'aria-label': `Ampliar foto ${i + 1} de ${x.fotos.length}`, onclick: e => (e.currentTarget.querySelector('img') ? ampliar(e.currentTarget.querySelector('img')) : e.currentTarget.replaceChildren(imagen(x.id, f, `Foto ${i + 1} de ${x.fotos.length}`))) }, imagen(x.id, f, `Foto ${i + 1} de ${x.fotos.length}`))));
 function vistaDetalle() {
-  const x = datos?.mias.find(y => y.id === ruta.id) || (ruta.mes && archivos.get(ruta.mes)?.find(y => y.id === ruta.id));
+  const x = datos?.mias.find(y => y.id === ruta.id) || datos?.todos?.find(y => y.id === ruta.id) || (ruta.mes && archivos.get(ruta.mes)?.find(y => y.id === ruta.id));
   if (!x) buscarEnArchivo(ruta).catch(() => {});
   if (!x) return [h('h1', null, 'Factura'), h('p', { class: 'sub' }, datos && ruta.fin === JSON.stringify(datos.archivo || []) ? 'No se encuentra esa factura.' : 'Cargando…'), h('button', { class: 'texto', onclick: () => ir('mias') }, 'Ver mis facturas')];
   const mezcla = /comprobantes distintos/.test(x.razon);
-  return [h('button', { class: 'texto', onclick: volver }, '‹ Mis facturas'), h('h1', null, x.empresa || 'Factura'), h('p', null, sello(x.estado)), x.razon && h('div', { class: 'nota' }, h('p', null, x.razon)),
-    x.estado === FOTO && !(mezcla && x.fotos.length > 1) && h('button', { class: 'fuerte aparte', onclick: accion(async () => {
+  const ajena = x.mia === false;
+  return [botonVolver(), h('h1', null, x.empresa || 'Factura'), h('p', null, sello(rotulo(x.estado))), x.razon && h('div', { class: 'nota' }, h('p', null, x.razon)),
+    ajena && [FOTO, 'Borrador'].includes(x.estado) && h('p', { class: 'sub' }, x.estado === FOTO ? `La nueva foto la envía ${x.por} desde su teléfono.` : `La subida se cortó. Se completa cuando ${x.por} abra la app con conexión.`),
+    x.estado === FOTO && !ajena && !(mezcla && x.fotos.length > 1) && h('button', { class: 'fuerte aparte', onclick: accion(async () => {
       if (borrador.facturas.length && borrador.facturas[0].envio !== x.id && !confirm('Tienes facturas sin enviar. ¿Descartarlas y corregir esta?')) return;
       borrador = { ...vacio(), modo: 'corregir', razon: x.razon, facturas: [factura(x.fotos.map(f => ({ id: f, subida: true })), { nota: x.nota || '', envio: x.id })] }; await guardarBorrador(); ir('nueva');
     }) }, 'Tomar otra foto'),
-    x.fotos.length > 1 && x.mia !== false && [...PENDIENTES, 'En revisión'].every(e => e !== x.estado) && h('button', { class: (mezcla ? 'fuerte' : 'borde') + ' aparte', onclick: accion(() => separarEnviada(x)) }, 'Separar en facturas distintas'),
+    x.fotos.length > 1 && !ajena && [...PENDIENTES, 'En revisión'].every(e => e !== x.estado) && h('button', { class: (mezcla ? 'fuerte' : 'borde') + ' aparte', onclick: accion(() => separarEnviada(x)) }, 'Separar en facturas distintas'),
     visor(x), h('div', { class: 'nota' }, h('dl', null, [['Fecha', fecha(x.fecha)], ['NCF', x.ncf], ['Total', monto(x.total)], ['Enviada', cuando(x.creado)], ['La subió', x.por], ['Nota', x.nota]].filter(p => p[1]).map(p => [h('dt', null, p[0]), h('dd', null, p[1])])))];
+}
+
+// ---------- Todo el equipo (administrador) ----------
+const rotulo = e => (e === 'Borrador' ? 'Subida incompleta' : e);
+const GRUPOS = [['Necesitan otra foto', [FOTO]], ['En revisión', ['En revisión']], ['En proceso', PENDIENTES], ['Subidas incompletas', ['Borrador']]];
+const CERRADAS = [['Rechazadas, duplicadas y descartadas', ['Rechazada', 'Duplicada', 'Descartada']], ['Registradas', ['Registrada']]];
+let grupoAbierto = '';
+/** Desde cuándo está en ese estado: sirve para ver qué lleva días sin moverse. */
+function demora(iso) {
+  const dias = Math.round((new Date(fecha8601(new Date()) + 'T12:00') - new Date(fecha8601(iso) + 'T12:00')) / 864e5);
+  return dias < 1 ? 'desde hoy' : dias === 1 ? 'desde ayer' : `desde hace ${dias} días`;
+}
+function vistaTodas() {
+  const t = datos?.todos || [], de = es => t.filter(x => es.includes(x.estado)), abrirla = x => ir(x.estado === 'En revisión' ? 'revisar' : 'detalle', { id: x.id, de: 'todas' });
+  const carta = x => tarjeta({ ...x, estado: rotulo(x.estado), por: x.mia ? '' : x.por, tuya: x.mia }, () => abrirla(x), !CERRADAS.some(([, es]) => es.includes(x.estado)) && demora(x.actualizado));
+  const pendientes = GRUPOS.map(([n, es]) => [n, de(es).sort((a, b) => a.actualizado.localeCompare(b.actualizado))]).filter(g => g[1].length);
+  return [titulo('Todo el equipo'), h('p', { class: 'sub' }, sinRed ? 'Sin conexión. Esto es lo último que se cargó.' : pendientes.length ? 'Primero, lo que lleva más tiempo esperando.' : 'No hay nada pendiente.'),
+    pendientes.map(([n, xs]) => [h('h2', null, `${n} (${xs.length})`), xs.map(carta)]),
+    h('h2', null, 'Resueltas'), CERRADAS.map(([n, es]) => {
+      const xs = ordenar(de(es)), abierto = grupoAbierto === n;
+      return xs.length > 0 && h('section', { class: 'mes' }, h('button', { class: 'tarjeta', 'aria-expanded': String(abierto), onclick: () => { grupoAbierto = abierto ? '' : n; pintar(); } },
+        h('div', { class: 'arriba' }, h('b', null, n), h('span', { class: 'chico' }, cuantas(xs.length), dibujo('M6 9l6 6 6-6')))), abierto && h('div', { class: 'delmes' }, xs.map(carta)));
+    }), h('p', { class: 'chico' }, 'Los meses anteriores están en Mis facturas > Archivo.')];
 }
 
 // ---------- Revisión y equipo (administrador) ----------
 function vistaRevision() {
   const r = datos?.revision || [];
   return [titulo('Revisión'), h('p', { class: 'sub' }, r.length ? 'No entran a la hoja hasta que decidas.' : 'No hay facturas por revisar.'), r.map(x => tarjeta(x, () => ir('revisar', { id: x.id }))),
-    h('button', { class: 'borde sep', onclick: () => ir('equipo') }, 'Equipo y códigos')];
+    h('div', { class: 'pila sep' }, h('button', { class: 'borde', onclick: () => ir('equipo') }, 'Personas y códigos'), datos?.todos && h('button', { class: 'borde', onclick: () => ir('fallas') }, 'Registro de fallas'))];
 }
 function vistaRevisar() {
   const x = datos?.revision?.find(y => y.id === ruta.id);
@@ -396,9 +433,9 @@ function vistaRevisar() {
   const lista = (t, ops, val) => { const s = h('select', null, ops.map(v => h('option', { value: v }, v || 'Elige una'))); s.value = val; return [s, h('label', { class: 'campo' }, t, s)]; };
   const cats = datos.categorias || [], [cat, $cat] = lista('Categoría', ['', ...new Set([...cats, o.categoria].filter(Boolean))], o.categoria || ''), [val, $val] = lista('Validación', VALIDACIONES, /no encontrado/i.test(x.razon) ? 'No encontrado' : /DGII la confirma/.test(x.razon) ? 'Validado' : 'No Validado');
   const razon = h('input', { placeholder: 'Ej.: pide una nueva al proveedor', maxlength: 300 }), nota = h('input', { maxlength: 300, placeholder: 'Se agrega a la columna Notas' });
-  const decidir = (decision, mas, dicho) => accion(async () => { await api('decidir', { envio: x.id, decision, ...mas() }); decir(dicho); datos.revision = datos.revision.filter(y => y !== x); ir('revision'); refrescar(); });
+  const decidir = (decision, mas, dicho) => accion(async () => { await api('decidir', { envio: x.id, decision, ...mas() }); decir(dicho); datos.revision = datos.revision.filter(y => y !== x); if (datos.todos) datos.todos = datos.todos.filter(y => y.id !== x.id); ir(atras()); refrescar(); });
   const copiar = t => h('button', { class: 'borde', onclick: accion(async () => { await navigator.clipboard.writeText(t); decir('Copiado: ' + t); }) }, t);
-  return [h('button', { class: 'texto', onclick: volver }, '‹ Revisión'), h('h1', null, o.empresa || 'Factura'), h('p', { class: 'chico' }, `La subió ${x.por} ${cuando(x.creado)}` + (x.nota ? `. Nota: ${x.nota}` : '')),
+  return [botonVolver(), h('h1', null, o.empresa || 'Factura'), h('p', { class: 'chico' }, `La subió ${x.por} ${cuando(x.creado)}` + (x.nota ? `. Nota: ${x.nota}` : '')),
     h('div', { class: 'nota' }, h('p', null, x.razon)), visor(x),
     x.confirmar && [h('h2', null, 'Confirmar en la DGII'), h('p', { class: 'chico' }, 'Toca un dato para copiarlo y pégalo en la página oficial. Si aparece como válida, elige "Validado" abajo.'),
       h('div', { class: 'pila' }, [o.rnc_emisor, o.ncf, o.codigo_seguridad].filter(Boolean).map(copiar), h('a', { class: 'boton', href: PAGINA_DGII, target: '_blank', rel: 'noopener' }, 'Abrir página de la DGII'))],
@@ -409,33 +446,43 @@ function vistaRevisar() {
       h('button', { class: 'borde', onclick: decidir('reconsultar', () => ({}), 'Volvió a la cola.') }, 'Consultar de nuevo')),
     h('h2', null, 'Descartar'), h('label', { class: 'campo' }, 'Razón, se le envía a quien la subió', razon), h('button', { class: 'borde peligro', onclick: decidir('descartar', () => ({ razon: razon.value }), 'Descartada.') }, 'Descartar factura')];
 }
+function vistaFallas() {
+  const caja = h('div', { role: 'status' }, h('p', { class: 'sub' }, 'Cargando…'));
+  api('fallas').then(({ fallas }) => caja.replaceChildren(...(fallas.length ? fallas.map(f => h('div', { class: 'tarjeta' }, h('div', { class: 'arriba' }, h('b', null, f.quien === 'worker' ? 'Mac, al procesar una factura' : f.quien[0].toUpperCase() + f.quien.slice(1)), h('span', { class: 'chico' }, cuando(f.fecha))),
+    h('p', { class: 'razon' }, f.detalle))) : [h('div', { class: 'nota' }, h('p', null, 'No hay fallas registradas.'))])), e => { caja.replaceChildren(h('p', { class: 'sub' }, e.message)); });
+  quieta = true;
+  return [botonVolver(), h('h1', null, 'Registro de fallas'), h('p', { class: 'sub' }, 'Las últimas 50 del servidor, la Mac y los teléfonos. Una factura que falla se reintenta sola.'), caja];
+}
 let equipo = null, codigoNuevo = null;
 function vistaEquipo() {
   if (!equipo) api('equipo').then(r => { equipo = r.equipo; if (ruta.v === 'equipo') pintar(); }, e => decir(e.message));
   quieta = true;
   const n = h('input', { autocomplete: 'off', maxlength: 60 }), dir = location.origin + location.pathname;
-  return [h('button', { class: 'texto', onclick: volver }, '‹ Revisión'), h('h1', null, 'Equipo'), h('p', { class: 'sub' }, 'Cada persona entra con su propio código.'),
+  return [h('button', { class: 'texto', onclick: volver }, '‹ Revisión'), h('h1', null, 'Personas y códigos'), h('p', { class: 'sub' }, 'Cada persona entra con su propio código.'),
     codigoNuevo && h('div', { class: 'nota' }, h('p', null, 'Código de ' + codigoNuevo.nombre + ':'), h('p', { class: 'codigo' }, codigoNuevo.codigo), h('p', { class: 'chico' }, 'No se vuelve a mostrar. Si se pierde, crea otro.'),
       navigator.share && h('button', { class: 'borde', onclick: accion(() => navigator.share({ text: `Para registrar facturas, abre ${dir} en Safari, agrégala a tu pantalla de inicio y entra con este código: ${codigoNuevo.codigo}` }).catch(() => {})) }, 'Compartir instrucciones')),
-    (equipo || []).map(u => h('div', { class: 'tarjeta' }, h('div', { class: 'arriba' }, h('b', null, u.nombre), !u.admin && h('button', { class: 'texto' + (u.activo ? ' peligro' : ''), onclick: accion(async () => {
+    (equipo || []).map(u => h('div', { class: 'tarjeta' }, h('div', { class: 'arriba' }, h('b', null, u.nombre), h('div', { class: 'dosbotones' }, u.yo === false && u.activo && h('button', { class: 'texto', 'aria-label': 'Nuevo código para ' + u.nombre, onclick: accion(async () => {
+      if (!confirm(`¿Crear un código nuevo para ${u.nombre}? El anterior deja de servir y se cierra la app en sus teléfonos.`)) return;
+      codigoNuevo = { nombre: u.nombre, codigo: (await api('persona', { id: u.id, renovar: true })).codigo }; equipo = null; pintar(); scrollTo(0, 0);
+    }) }, 'Nuevo código'), !u.admin && h('button', { class: 'texto' + (u.activo ? ' peligro' : ''), onclick: accion(async () => {
       if (u.activo && !confirm('¿Desactivar el acceso de ' + u.nombre + '?')) return; await api('persona', { id: u.id, activo: !u.activo }); equipo = null; pintar();
-    }) }, u.activo ? 'Desactivar' : 'Activar')), h('div', { class: 'chico' }, !u.activo ? 'Sin acceso' : !u.entro ? 'Aún no ha entrado' : u.avisos ? 'Avisos activos' : 'Sin avisos: no se entera si hay problemas'))),
+    }) }, u.activo ? 'Desactivar' : 'Activar'))), h('div', { class: 'chico' }, !u.activo ? 'Sin acceso' : !u.entro ? 'Aún no ha entrado' : u.avisos ? 'Avisos activos' : 'Sin avisos: no se entera si hay problemas'))),
     h('h2', null, 'Agregar persona'), h('label', { class: 'campo' }, 'Nombre', n), h('button', { class: 'fuerte', onclick: accion(async () => { const nombre = n.value.trim(); codigoNuevo = { nombre, codigo: (await api('persona', { nueva: nombre })).codigo }; equipo = null; pintar(); scrollTo(0, 0); }) }, 'Crear código')];
 }
 
 // ---------- Pantalla ----------
-const ICONO = { nueva: 'M4 8h3l2-3h6l2 3h3v11H4zM12 10a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7', mias: 'M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6', revision: 'M4 12l5 5L20 6' };
+const ICONO = { nueva: 'M4 8h3l2-3h6l2 3h3v11H4zM12 10a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7', mias: 'M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6', revision: 'M4 12l5 5L20 6', todas: 'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7M2.5 20c0-4 3-6 6.5-6s6.5 2 6.5 6M16 4.5a3.5 3.5 0 0 1 0 6.4M18 14.4c2.2.8 3.5 2.7 3.5 5.6' };
 function pintarBarra() {
   const s = sesion.get(); $barra.hidden = !s || ruta.v === 'avisos'; if ($barra.hidden) return;
-  const act = { detalle: 'mias', revisar: 'revision', equipo: 'revision' }[ruta.v] || ruta.v;
-  const cuenta = { mias: (datos?.mias || []).filter(x => x.estado === FOTO).length + enCola.filter(x => x.error).length, revision: datos?.revision?.length };
-  $barra.replaceChildren(...[['nueva', 'Nueva'], ['mias', 'Mis facturas'], s.admin && ['revision', 'Revisión']].filter(Boolean).map(([v, t]) => {
+  const act = { detalle: ruta.de || 'mias', revisar: ruta.de || 'revision', equipo: 'revision', fallas: 'revision' }[ruta.v] || ruta.v;
+  const cuenta = { mias: (datos?.mias || []).filter(x => x.estado === FOTO).length + enCola.filter(x => x.error).length, revision: datos?.revision?.length, todas: datos?.todos?.filter(x => !x.mia && [FOTO, 'Borrador'].includes(x.estado)).length };
+  $barra.replaceChildren(...[['nueva', 'Nueva'], ['mias', 'Mis facturas'], s.admin && datos?.todos && ['todas', 'Equipo'], s.admin && ['revision', 'Revisión']].filter(Boolean).map(([v, t]) => {
     return h('button', { 'aria-current': v === act && 'page', onclick: () => ir(v) }, dibujo(ICONO[v]), t, cuenta[v] > 0 && h('i', null, String(cuenta[v])));
   }));
 }
 /** auto: refresco periódico, que no debe borrar lo que se está escribiendo. */
 function pintar(auto) {
-  const VISTAS = { nueva: vistaNueva, mias: vistaMias, detalle: vistaDetalle, revision: vistaRevision, revisar: vistaRevisar, equipo: vistaEquipo, avisos: vistaAvisos };
+  const VISTAS = { nueva: vistaNueva, mias: vistaMias, detalle: vistaDetalle, revision: vistaRevision, revisar: vistaRevisar, equipo: vistaEquipo, avisos: vistaAvisos, todas: vistaTodas, fallas: vistaFallas };
   const v = !sesion.get() ? (iOS && !instalada && !sessionStorage.getItem('navegador') ? vistaInstalar : vistaEntrar) : VISTAS[ruta.v];
   if (auto && $vista.contains(document.activeElement) && document.activeElement.matches('input:not([type=file]), select')) return;
   $vista.replaceChildren(...v().flat(9).filter(Boolean)); pintarBarra();
@@ -451,7 +498,7 @@ addEventListener('touchstart', e => {
   if (e.touches.length !== 1 || document.querySelector('dialog.escaner')) { if (g) soltar(); return; }
   const t = e.touches[0], foto = document.querySelector('dialog.ampliada');
   if (t.clientX <= 28 && (foto || atras())) g = { modo: 'atras', x: t.clientX, y: t.clientY, foto };
-  else if (!foto && scrollY <= 0 && ['mias', 'revision', 'detalle'].includes(ruta.v)) g = { modo: 'tirar', x: t.clientX, y: t.clientY };
+  else if (!foto && scrollY <= 0 && ['mias', 'todas', 'revision', 'detalle'].includes(ruta.v)) g = { modo: 'tirar', x: t.clientX, y: t.clientY };
 }, { passive: true });
 addEventListener('touchmove', e => {
   if (!g) return;
@@ -481,7 +528,7 @@ localStorage.removeItem('orden'); // preferencia de una versión anterior
 addEventListener('sin-sesion', () => { olvidar(); quieta = false; pintar(); });
 addEventListener('online', subirCola);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) subirCola(); });
-setInterval(() => { if (!document.hidden && sesion.get() && (enCola.length || datos?.mias.some(x => PENDIENTES.includes(x.estado)))) subirCola(); }, 20000);
+setInterval(() => { if (!document.hidden && sesion.get() && (enCola.length || (datos?.todos || datos?.mias)?.some(x => PENDIENTES.includes(x.estado)))) subirCola(); }, 20000);
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('sw.js');
   navigator.serviceWorker.addEventListener('message', e => abrir(e.data?.abrir));
