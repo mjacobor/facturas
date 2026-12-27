@@ -446,7 +446,7 @@ function vistaRevisar() {
   quieta = true; // no repintar mientras se corrige
   const o = x.datos, c = {}, campo = (k, t, a = {}) => h('label', { class: 'campo' }, t, c[k] = h('input', { value: o[k] ?? '', autocomplete: 'off', ...a })), num = { inputmode: 'decimal' };
   const lista = (t, ops, val) => { const s = h('select', null, ops.map(v => h('option', { value: v }, v || 'Elige una'))); s.value = val; return [s, h('label', { class: 'campo' }, t, s)]; };
-  const cats = datos.categorias || [], [cat, $cat] = lista('Categoría', ['', ...new Set([...cats, o.categoria].filter(Boolean))], o.categoria || ''), [val, $val] = lista('Validación', VALIDACIONES, /no encontrado/i.test(x.razon) ? 'No encontrado' : /DGII la confirma/.test(x.razon) ? 'Validado' : 'No Validado');
+  const cats = datos.categorias || [], [cat, $cat] = lista('Categoría', ['', ...new Set([...cats, o.categoria].filter(Boolean))], o.categoria || ''), [val, $val] = lista('Validación', VALIDACIONES, /no encontrado/i.test(x.razon) ? 'No encontrado' : /DGII la confirma|Falta confirmar la categoría|Los montos no cuadran/.test(x.razon) ? 'Validado' : 'No Validado');
   const razon = h('input', { placeholder: 'Ej.: pide una nueva al proveedor', maxlength: 300 }), nota = h('input', { maxlength: 300, placeholder: 'Se agrega a la columna Notas' });
   const decidir = (decision, mas, dicho) => accion(async () => { await api('decidir', { envio: x.id, decision, ...mas() }); decir(dicho); datos.revision = datos.revision.filter(y => y !== x); if (datos.todos) datos.todos = datos.todos.filter(y => y.id !== x.id); ir(atras()); refrescar(); });
   const copiar = t => h('button', { class: 'borde', onclick: accion(async () => { await navigator.clipboard.writeText(t); decir('Copiado: ' + t); }) }, t);
