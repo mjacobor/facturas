@@ -379,11 +379,61 @@ async function adelantar() {
   finally { adelantando = false; }
 }
 function olvidar() { datos = null; localStorage.removeItem('lista'); listas.forEach(u => URL.revokeObjectURL(u)); listas.clear(); vistas.clear(); archivos.clear(); mesAbierto = ''; guardadas.vaciar(); }
+/** La foto se abre encima de la app. Se arrastra a cualquier lado para salir; dos toques o pellizcar la acercan. */
 function ampliar(img) {
   if (!img) return;
-  const grande = h('img', { src: img.src, alt: img.alt }), d = h('dialog', { class: 'ampliada', onclose: () => d.remove() }, h('div', { class: 'lamina' }, grande), h('button', { class: 'fuerte', onclick: () => d.close() }, 'Cerrar'));
-  grande.addEventListener('click', () => grande.classList.toggle('doble'));
+  const foto = h('img', { src: img.src, alt: img.alt, draggable: 'false' }), halo = h('div', { class: 'halo', 'aria-hidden': 'true' }, h('img', { src: img.src, alt: '' })), lamina = h('div', { class: 'lamina', tabindex: '-1', autofocus: true }, foto);
+  const d = h('dialog', { class: 'ampliada', 'aria-label': img.alt, onclose: () => d.remove() }, halo, lamina, h('button', { class: 'cerrar', 'aria-label': 'Cerrar', onclick: () => salir() }, dibujo('M6 6l12 12M18 6L6 18')));
+  const quieto = matchMedia('(prefers-reduced-motion: reduce)').matches, dedos = new Map();
+  let e = 1, x = 0, y = 0, gesto = null, toque = null, yendo = false;
+  const poner = (suave, escala = e) => { foto.style.transition = suave && !quieto ? 'transform .32s cubic-bezier(.22, .8, .3, 1)' : 'none'; foto.style.transform = `translate(${x}px, ${y}px) scale(${escala})`; };
+  const aclarar = n => { halo.style.opacity = String(1 - n); };
+  function salir(dx = 0, dy = 0) {
+    if (yendo) return; yendo = true;
+    if (quieto) return d.close();
+    const largo = Math.hypot(dx, dy) || 1, lejos = dx || dy ? innerHeight * .7 : 0; x += dx / largo * lejos; y += dy / largo * lejos;
+    poner(true, lejos ? .7 : .86); foto.style.opacity = '0'; aclarar(1); setTimeout(() => d.close(), 240);
+  }
+  /** Que al mover una foto acercada no se pierda de vista. */
+  const limitar = () => { const mx = Math.max(0, (foto.offsetWidth * e - innerWidth) / 2), my = Math.max(0, (foto.offsetHeight * e - innerHeight) / 2); x = Math.max(-mx, Math.min(mx, x)); y = Math.max(-my, Math.min(my, y)); };
+  const acercar = (n, cx, cy) => { const k = n / e, px = cx - innerWidth / 2, py = cy - innerHeight / 2; x = px - (px - x) * k; y = py - (py - y) * k; e = n; };
+  const centro = () => { const [a, b] = [...dedos.values()]; return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, l: Math.hypot(a.x - b.x, a.y - b.y) }; };
+  lamina.addEventListener('pointerdown', ev => {
+    if (yendo) return; lamina.setPointerCapture(ev.pointerId); dedos.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+    gesto = dedos.size === 2 ? { modo: 'pellizco', ...centro() } : { modo: 'uno', x0: ev.clientX, y0: ev.clientY, t: ev.timeStamp, sobre: ev.target === foto, vx: 0, vy: 0 };
+  });
+  lamina.addEventListener('pointermove', ev => {
+    const p = dedos.get(ev.pointerId); if (!p || !gesto || yendo) return;
+    const dx = ev.clientX - p.x, dy = ev.clientY - p.y; dedos.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+    if (gesto.modo === 'pellizco') {
+      if (dedos.size !== 2) return; const c = centro();
+      acercar(Math.max(.8, Math.min(6, e * c.l / (gesto.l || 1))), c.x, c.y); x += c.x - gesto.x; y += c.y - gesto.y; gesto = { modo: 'pellizco', ...c }; return poner();
+    }
+    if (!gesto.mueve && Math.hypot(ev.clientX - gesto.x0, ev.clientY - gesto.y0) < 8) return;
+    gesto.mueve = true; gesto.vx = gesto.vx * .6 + dx * .4; gesto.vy = gesto.vy * .6 + dy * .4; x += dx; y += dy;
+    if (e > 1) { limitar(); return poner(); }
+    const n = Math.min(1, Math.hypot(x, y) / 320); aclarar(n * .85); poner(false, 1 - n * .22);
+  });
+  const soltarDedo = ev => {
+    if (!dedos.delete(ev.pointerId) || yendo) return; const g = gesto;
+    if (g?.modo === 'pellizco') { gesto = null; if (e <= 1.05) { e = 1; x = y = 0; } else limitar(); return poner(true); } // el dedo que queda no arrastra
+    gesto = null; if (!g) return;
+    if (g.mueve) {
+      if (e > 1) return;
+      if (ev.type === 'pointerup' && (Math.hypot(x, y) > 110 || Math.hypot(g.vx, g.vy) > 11)) return Math.hypot(g.vx, g.vy) > 3 ? salir(g.vx, g.vy) : salir(x, y);
+      x = y = 0; aclarar(0); return poner(true);
+    }
+    if (ev.type !== 'pointerup') return;
+    if (!g.sobre && e === 1) return salir(); // tocar fuera de la foto
+    if (toque && ev.timeStamp - toque.t < 320 && Math.hypot(ev.clientX - toque.x, ev.clientY - toque.y) < 40) {
+      toque = null; if (e > 1) { e = 1; x = y = 0; } else { acercar(Math.max(2.4, innerHeight / foto.offsetHeight), ev.clientX, ev.clientY); limitar(); } return poner(true);
+    }
+    toque = { t: ev.timeStamp, x: ev.clientX, y: ev.clientY };
+  };
+  lamina.addEventListener('pointerup', soltarDedo); lamina.addEventListener('pointercancel', soltarDedo);
+  d.addEventListener('cancel', ev => { ev.preventDefault(); salir(); }); // tecla Esc
   document.body.append(d); d.showModal();
+  if (!quieto) { foto.animate([{ opacity: 0, transform: 'scale(.86)' }, { opacity: 1, transform: 'none' }], { duration: 300, easing: 'cubic-bezier(.22, .8, .3, 1)' }); halo.animate([{ opacity: 0 }, { opacity: 1 }], 220); }
 }
 const visor = x => h('div', { class: 'visor' }, x.fotos.map((f, i) => h('button', { 'aria-label': `Ampliar foto ${i + 1} de ${x.fotos.length}`, onclick: e => (e.currentTarget.querySelector('img') ? ampliar(e.currentTarget.querySelector('img')) : e.currentTarget.replaceChildren(imagen(x.id, f, `Foto ${i + 1} de ${x.fotos.length}`))) }, imagen(x.id, f, `Foto ${i + 1} de ${x.fotos.length}`))));
 /** Para lo que sobra: repetidas, pruebas. Lo registrado no se elimina, porque la foto es el respaldo de su fila. */
@@ -519,10 +569,10 @@ const $tirar = document.getElementById('tirar');
 let g = null;
 const soltar = () => { $vista.style.transform = ''; $tirar.style.transform = ''; $tirar.className = ''; g = null; };
 addEventListener('touchstart', e => {
-  if (e.touches.length !== 1 || document.querySelector('dialog.escaner')) { if (g) soltar(); return; }
-  const t = e.touches[0], foto = document.querySelector('dialog.ampliada');
-  if (t.clientX <= 28 && (foto || atras())) g = { modo: 'atras', x: t.clientX, y: t.clientY, foto };
-  else if (!foto && scrollY <= 0 && ['mias', 'todas', 'revision', 'detalle'].includes(ruta.v)) g = { modo: 'tirar', x: t.clientX, y: t.clientY };
+  if (e.touches.length !== 1 || document.querySelector('dialog')) { if (g) soltar(); return; }
+  const t = e.touches[0];
+  if (t.clientX <= 28 && atras()) g = { modo: 'atras', x: t.clientX, y: t.clientY };
+  else if (scrollY <= 0 && ['mias', 'todas', 'revision', 'detalle'].includes(ruta.v)) g = { modo: 'tirar', x: t.clientX, y: t.clientY };
 }, { passive: true });
 addEventListener('touchmove', e => {
   if (!g) return;
@@ -534,13 +584,13 @@ addEventListener('touchmove', e => {
   }
   if (e.cancelable) e.preventDefault();
   g.d = Math.max(0, g.modo === 'atras' ? dx : dy);
-  if (g.modo === 'atras') { if (!g.foto) $vista.style.transform = `translateX(${g.d}px)`; }
+  if (g.modo === 'atras') $vista.style.transform = `translateX(${g.d}px)`;
   else { const b = Math.min(90, g.d / 2); $tirar.style.transform = `translateY(${b}px)`; $tirar.className = 'ver'; $tirar.textContent = b >= 45 ? 'Suelta para actualizar' : 'Baja para actualizar'; }
 }, { passive: false });
 addEventListener('touchend', () => {
   if (!g) return;
-  const { modo, d = 0, foto } = g; soltar();
-  if (modo === 'atras' && d > 70) { if (foto) foto.close(); else volver(); }
+  const { modo, d = 0 } = g; soltar();
+  if (modo === 'atras' && d > 70) volver();
   if (modo === 'tirar' && d >= 90) { decir('Actualizando…'); actualizar(); }
 });
 addEventListener('touchcancel', soltar);
