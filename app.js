@@ -37,11 +37,17 @@ const accion = f => async ev => {
   try { await f(ev); } catch (e) { if (e.name !== 'Error') informar(e); decir(e.message || 'Algo falló. Intenta de nuevo.'); } finally { b.disabled = false; }
 };
 const alturas = {};
-function ir(v, extra) { alturas[ruta.v] = scrollY; ruta = { v, ...extra }; quieta = false; pintar(); scrollTo(0, 0); }
+function ir(v, extra) {
+  const antes = ruta, orden = ['nueva', 'mias', 'todas', 'revision'], hondo = x => (orden.includes(x) ? 0 : 1);
+  alturas[ruta.v] = scrollY; ruta = { v, ...extra }; quieta = false; pintar(); scrollTo(0, 0);
+  // La pantalla nueva entra desde el lado hacia donde se avanza.
+  const lado = hondo(v) - hondo(antes.v) || Math.sign(orden.indexOf(v) - orden.indexOf(antes.v));
+  if (lado && !matchMedia('(prefers-reduced-motion: reduce)').matches) $vista.animate([{ opacity: 0, transform: `translateX(${lado * 22}px)` }, { opacity: 1, transform: 'none' }], { duration: 280, easing: 'cubic-bezier(.22, .8, .3, 1)' });
+}
 /** Pantalla anterior de cada vista interior; la usan el botón y el gesto desde el borde. */
 const atras = () => (({ detalle: ruta.de || 'mias', revisar: ruta.de || 'revision', equipo: 'revision', fallas: 'revision' })[ruta.v] || (ruta.v === 'nueva' && borrador.modo !== 'nueva' ? 'mias' : null));
 const TITULOS = { mias: 'Mis facturas', todas: 'Todo el equipo', revision: 'Revisión' };
-const botonVolver = () => h('button', { class: 'texto', onclick: volver }, '‹ ' + TITULOS[atras()]);
+const botonVolver = () => h('button', { class: 'volver', onclick: volver }, dibujo('M15 5l-7 7 7 7'), TITULOS[atras()]);
 function volver() { const v = atras(); if (!v) return; if (ruta.v === 'equipo') codigoNuevo = equipo = null; const y = alturas[v] || 0; ir(v); scrollTo(0, y); }
 
 // Los errores de la app llegan al registro de fallas del administrador. Cada uno, una vez por sesión.
@@ -474,7 +480,7 @@ function vistaEquipo() {
   if (!equipo) api('equipo').then(r => { equipo = r.equipo; if (ruta.v === 'equipo') pintar(); }, e => decir(e.message));
   quieta = true;
   const n = h('input', { autocomplete: 'off', maxlength: 60 }), dir = location.origin + location.pathname;
-  return [h('button', { class: 'texto', onclick: volver }, '‹ Revisión'), h('h1', null, 'Personas y códigos'), h('p', { class: 'sub' }, 'Cada persona entra con su propio código.'),
+  return [botonVolver(), h('h1', null, 'Personas y códigos'), h('p', { class: 'sub' }, 'Cada persona entra con su propio código.'),
     codigoNuevo && h('div', { class: 'nota' }, h('p', null, 'Código de ' + codigoNuevo.nombre + ':'), h('p', { class: 'codigo' }, codigoNuevo.codigo), h('p', { class: 'chico' }, 'No se vuelve a mostrar. Si se pierde, crea otro.'),
       navigator.share && h('button', { class: 'borde', onclick: accion(() => navigator.share({ text: `Para registrar facturas, abre ${dir} en Safari, agrégala a tu pantalla de inicio y entra con este código: ${codigoNuevo.codigo}` }).catch(() => {})) }, 'Compartir instrucciones')),
     (equipo || []).map(u => h('div', { class: 'tarjeta' }, h('div', { class: 'arriba' }, h('b', null, u.nombre), h('div', { class: 'dosbotones' }, u.yo === false && u.activo && h('button', { class: 'texto', 'aria-label': 'Nuevo código para ' + u.nombre, onclick: accion(async () => {
@@ -488,13 +494,15 @@ function vistaEquipo() {
 
 // ---------- Pantalla ----------
 const ICONO = { nueva: 'M4 8h3l2-3h6l2 3h3v11H4zM12 10a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7', mias: 'M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6', revision: 'M4 12l5 5L20 6', todas: 'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7M2.5 20c0-4 3-6 6.5-6s6.5 2 6.5 6M16 4.5a3.5 3.5 0 0 1 0 6.4M18 14.4c2.2.8 3.5 2.7 3.5 5.6' };
+const $pestanas = h('div', { class: 'pestanas' });
+$barra.replaceChildren(h('span', { class: 'gota' }), $pestanas); // la gota no se vuelve a crear: por eso puede deslizarse
 function pintarBarra() {
   const s = sesion.get(); $barra.hidden = !s || ruta.v === 'avisos'; if ($barra.hidden) return;
   const act = { detalle: ruta.de || 'mias', revisar: ruta.de || 'revision', equipo: 'revision', fallas: 'revision' }[ruta.v] || ruta.v;
   const cuenta = { mias: (datos?.mias || []).filter(x => x.estado === FOTO).length + enCola.filter(x => x.error).length, revision: datos?.revision?.length, todas: datos?.todos?.filter(x => !x.mia && [FOTO, 'Borrador'].includes(x.estado)).length };
-  $barra.replaceChildren(...[['nueva', 'Nueva'], ['mias', 'Mis facturas'], s.admin && datos?.todos && ['todas', 'Equipo'], s.admin && ['revision', 'Revisión']].filter(Boolean).map(([v, t]) => {
-    return h('button', { 'aria-current': v === act && 'page', onclick: () => ir(v) }, dibujo(ICONO[v]), t, cuenta[v] > 0 && h('i', null, String(cuenta[v])));
-  }));
+  const ps = [['nueva', 'Nueva'], ['mias', 'Mis facturas'], s.admin && datos?.todos && ['todas', 'Equipo'], s.admin && ['revision', 'Revisión']].filter(Boolean);
+  $barra.style.setProperty('--n', ps.length); $barra.style.setProperty('--i', Math.max(0, ps.findIndex(([v]) => v === act)));
+  $pestanas.replaceChildren(...ps.map(([v, t]) => h('button', { 'aria-current': v === act && 'page', onclick: () => ir(v) }, dibujo(ICONO[v]), t, cuenta[v] > 0 && h('i', null, String(cuenta[v])))));
 }
 /** auto: refresco periódico, que no debe borrar lo que se está escribiendo. */
 function pintar(auto) {
