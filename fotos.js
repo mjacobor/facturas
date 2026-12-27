@@ -24,7 +24,17 @@ export function nitidez(img) {
 export function claveQR(texto) {
   if (!/^https:\/\/(ecf|fc)\.dgii\.gov\.do\//i.test(texto)) return '';
   const q = {}; new URL(texto).searchParams.forEach((v, k) => { q[k.toLowerCase()] = v.trim().toUpperCase(); });
-  return q.rncemisor && q.encf ? q.rncemisor + '|' + q.encf : '';
+  const k = q.rncemisor && q.encf ? q.rncemisor + '|' + q.encf : '';
+  if (k) textos.set(k, texto);
+  return k;
+}
+const textos = new Map(); // el texto completo de cada QR leído, para enviarlo con la foto
+/** Guarda el QR leído dentro del JPEG, como comentario: así la Mac no depende de volver a leerlo. */
+export function conQR(jpg, claves) {
+  const t = claves.length === 1 && textos.get(claves[0]), b = new Uint8Array(jpg); if (!t || t.length > 2000) return jpg;
+  const c = new TextEncoder().encode('QR:' + t), r = new Uint8Array(b.length + c.length + 4), n = c.length + 2;
+  r.set(b.subarray(0, 2)); r.set([0xFF, 0xFE, n >> 8, n & 255], 2); r.set(c, 6); r.set(b.subarray(2), 6 + c.length);
+  return r.buffer;
 }
 export const BORROSA = 120; // las fotos nítidas de octubre dan más de 1,400; las desenfocadas, menos de 25
 /** Copia en grises a otro ancho, con un suavizado opcional que cierra los puntos blancos del papel térmico. */
@@ -68,5 +78,6 @@ export async function preparar(archivo) {
   if (!r.length) r = await leerQR(img);
   const mini = await reducir(img);
   img.close(); c.width = 0; // Safari tarda en liberar la memoria de los lienzos
-  return { datos, mini, borrosa, claves: [...new Set(r)] };
+  const leidas = [...new Set(r)];
+  return { datos: conQR(datos, leidas), mini, borrosa, claves: leidas };
 }

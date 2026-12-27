@@ -1,6 +1,6 @@
 import { VAPID_PUBLICA } from './config.js';
 import { api, sesion, local, guardadas, aBase64, id } from './datos.js';
-import { preparar, reducir, leerQR } from './fotos.js';
+import { preparar, reducir, leerQR, conQR } from './fotos.js';
 
 const $vista = document.getElementById('vista'), $barra = document.getElementById('barra'), $aviso = document.getElementById('aviso');
 const iOS = /iPhone|iPad|iPod/.test(navigator.userAgent), instalada = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
@@ -218,7 +218,7 @@ async function escanear(f) {
     const otra = borrador.facturas.findIndex(y => claves.length && y !== f && clavesDe(y).includes(claves[0]));
     if (otra >= 0) { d.close(); return decir(`Ese QR es de la factura ${otra + 1}, que ya está en la lista.`); }
     const datos = await (await new Promise(ok => c.toBlob(ok, 'image/jpeg', .95))).arrayBuffer();
-    f.fotos.push({ id: id(), datos, mini: await reducir(c), borrosa: false, claves });
+    f.fotos.push({ id: id(), datos: conQR(datos, claves), mini: await reducir(c), borrosa: false, claves });
     d.close(); cambio(); return decir(claves.length ? 'QR leído. Ya puedes enviar la factura.' : 'Imagen agregada. La Mac intentará leer el QR.');
   }
 }
@@ -406,6 +406,7 @@ function vistaDetalle() {
       if (borrador.facturas.length && borrador.facturas[0].envio !== x.id && !confirm('Tienes facturas sin enviar. ¿Descartarlas y corregir esta?')) return;
       borrador = { ...vacio(), modo: 'corregir', razon: x.razon, facturas: [factura(x.fotos.map(f => ({ id: f, subida: true })), { nota: x.nota || '', envio: x.id })] }; await guardarBorrador(); ir('nueva');
     }) }, 'Tomar otra foto'),
+    x.estado === FOTO && !ajena && !mezcla && h('button', { class: 'borde aparte', onclick: accion(async () => { await api('enviar', { envio: x.id, fotos: x.fotos, nota: x.nota || '' }); decir('Volvió a la cola con las mismas fotos.'); ir('mias'); refrescar(); }) }, 'Reintentar con las mismas fotos'),
     x.fotos.length > 1 && !ajena && [...PENDIENTES, 'En revisión', 'Eliminada'].every(e => e !== x.estado) && h('button', { class: (mezcla ? 'fuerte' : 'borde') + ' aparte', onclick: accion(() => separarEnviada(x)) }, 'Separar en facturas distintas'),
     visor(x), h('div', { class: 'nota' }, h('dl', null, [['Fecha', fecha(x.fecha)], ['NCF', x.ncf], ['Total', monto(x.total)], ['Enviada', cuando(x.creado)], ['La subió', x.por], ['Nota', x.nota]].filter(p => p[1]).map(p => [h('dt', null, p[0]), h('dd', null, p[1])]))), botonEliminar(x)];
 }
