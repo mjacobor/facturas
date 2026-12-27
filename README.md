@@ -42,7 +42,7 @@ iPhone (esta app) → Google Apps Script → Google Drive y Sheets
 Este repositorio contiene **solo la app**. El servidor, el validador y el instalador vienen en el paquete `Kit - App de facturas.zip`, que entrega el autor.
 
 > [!IMPORTANT]
-> No uses una copia directa de este repositorio en otro negocio: `config.js` apunta al servidor del autor. El instalador del paquete escribe el tuyo.
+> Para otro negocio, usa el paquete y no una copia de este repositorio. `config.js` lleva la dirección del servidor del autor, que rechaza a quien no tenga un código personal: la copia abriría, pero no podrías entrar. El instalador del paquete pone la dirección del tuyo.
 
 ## Instalarlo en tu negocio
 
