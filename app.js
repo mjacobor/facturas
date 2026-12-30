@@ -1,5 +1,5 @@
 import { VAPID_PUBLICA } from './config.js';
-import { api, sesion, local, guardadas, aBase64, id } from './datos.js';
+import { api, cortarSubidas, sesion, local, guardadas, aBase64, id } from './datos.js';
 import { preparar, reducir, leerQR, conQR } from './fotos.js';
 
 const $vista = document.getElementById('vista'), $barra = document.getElementById('barra'), $aviso = document.getElementById('aviso');
@@ -61,20 +61,43 @@ addEventListener('error', e => informar(e.error || e.message));
 addEventListener('unhandledrejection', e => informar(e.reason));
 
 // ---------- Subidas ----------
-let subiendo = false;
+// iOS detiene la app al salir de ella o bloquear el teléfono: se sube rápido, se dice que hay que esperar y se retoma al volver.
+let subiendo = false, otraVez = false, retomar = false, parada = false, pantalla = null;
+const $cola = h('div', { id: 'cola', role: 'status', hidden: true }); $aviso.before($cola);
+const porSubir = () => enCola.filter(x => !x.error).length;
+function pintarCola() {
+  const n = sesion.get() ? porSubir() : 0; $cola.hidden = !n; if (!n) return;
+  $cola.className = parada ? 'espera' : '';
+  $cola.replaceChildren(h('b', null, parada ? `${n === 1 ? 'Falta 1 factura' : `Faltan ${n} facturas`} por subir` : `Subiendo ${n === 1 ? '1 factura' : n + ' facturas'}…`), h('span', null, parada ? 'Falló la conexión. Se reintenta con la app abierta.' : 'No cierres la app ni bloquees el teléfono.'));
+}
+/** Que la pantalla no se apague sola mientras sube. */
+async function despierta(si) {
+  try { if (!si) { const p = pantalla; pantalla = null; await p?.release(); } else if (!pantalla || pantalla.released) pantalla = await navigator.wakeLock?.request('screen'); } catch (_) { /* no disponible */ }
+}
 async function subirCola() {
-  if (subiendo || !sesion.get()) return; subiendo = true;
+  if (!sesion.get()) return; if (subiendo) { otraVez = true; return; }
+  subiendo = true; let subidas = 0, corte;
   try {
-    for (const x of (await local.todos()).filter(y => y.id !== 'borrador' && !y.error)) {
-      try { await subirUno(x); sinRed = false; }
-      catch (e) {
-        if (['red', 'ocupado', 'sistema'].includes(e.codigo)) { sinRed = true; break; }
-        if (e.codigo === 'sesion') break;
-        x.error = e.message; await local.guardar(x);
-      }
-    }
-  } finally { subiendo = false; }
+    do {
+      otraVez = retomar = corte = false;
+      const cola = (await local.todos()).filter(y => y.id !== 'borrador' && !y.error);
+      if (!cola.length) break;
+      enCola = [...cola, ...enCola.filter(x => x.error)]; pintarCola(); despierta(true);
+      const una = async () => {
+        for (let x; !corte && (x = cola.shift());) {
+          try { await subirUno(x); sinRed = parada = false; subidas++; enCola = enCola.filter(y => y.id !== x.id); pintarCola(); }
+          catch (e) {
+            if (['red', 'ocupado', 'sistema'].includes(e.codigo)) { sinRed = e.codigo === 'red' && !retomar; parada = !retomar; corte = true; }
+            else if (e.codigo === 'sesion') corte = true;
+            else { x.error = e.message; await local.guardar(x); }
+          }
+        }
+      };
+      await Promise.all([una(), una(), una()]);
+    } while (retomar || (otraVez && !corte));
+  } finally { subiendo = false; despierta(false); }
   await refrescar();
+  if (subidas && !enCola.length) decir('Todo subido. Ya puedes cerrar la app.');
 }
 async function subirUno(x) {
   for (const f of x.fotos) {
@@ -235,7 +258,7 @@ async function enviar() {
   for (const f of b.facturas) for (const x of f.fotos) if (x.mini) await guardadas.poner(x.id, x.mini); // se ven al instante, sin esperar al servidor
   for (const f of b.facturas) await local.guardar({ id: f.envio || f.id, nota: f.nota.trim(), creado, fotos: f.fotos.map(({ mini, ...x }) => x) }); // mismo id si se repite: no se duplica
   borrador = vacio(); await guardarBorrador();
-  ir('mias'); decir(n > 1 ? `Guardadas las ${n}. Puedes seguir con otras.` : 'Guardada. Puedes seguir con la próxima.'); subirCola();
+  ir('mias'); subirCola();
 }
 function vistaNueva() {
   const b = borrador, fs = b.facturas, n = fs.length, corregir = b.modo === 'corregir' && n === 1, notas = [];
@@ -547,7 +570,7 @@ const ICONO = { nueva: 'M4 8h3l2-3h6l2 3h3v11H4zM12 10a3.5 3.5 0 1 0 0 7 3.5 3.5
 const $pestanas = h('div', { class: 'pestanas' });
 $barra.replaceChildren(h('span', { class: 'gota' }), $pestanas); // la gota no se vuelve a crear: por eso puede deslizarse
 function pintarBarra() {
-  const s = sesion.get(); $barra.hidden = !s || ruta.v === 'avisos'; if ($barra.hidden) return;
+  pintarCola(); const s = sesion.get(); $barra.hidden = !s || ruta.v === 'avisos'; if ($barra.hidden) return;
   const act = { detalle: ruta.de || 'mias', revisar: ruta.de || 'revision', equipo: 'revision', fallas: 'revision' }[ruta.v] || ruta.v;
   const cuenta = { mias: (datos?.mias || []).filter(x => x.estado === FOTO).length + enCola.filter(x => x.error).length, revision: datos?.revision?.length, todas: datos?.todos?.filter(x => !x.mia && [FOTO, 'Borrador'].includes(x.estado)).length };
   const ps = [['nueva', 'Nueva'], ['mias', 'Mis facturas'], s.admin && datos?.todos && ['todas', 'Equipo'], s.admin && ['revision', 'Revisión']].filter(Boolean);
@@ -601,7 +624,12 @@ if (!sesion.get()) datos = null;
 localStorage.removeItem('orden'); // preferencia de una versión anterior
 addEventListener('sin-sesion', () => { olvidar(); quieta = false; pintar(); });
 addEventListener('online', subirCola);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) subirCola(); });
+let salio = 0;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { salio = Date.now(); return; }
+  if (subiendo && Date.now() - salio > 5000) { retomar = true; cortarSubidas(); }
+  if (subiendo) despierta(true); else subirCola();
+});
 setInterval(() => { if (!document.hidden && sesion.get() && (enCola.length || (datos?.todos || datos?.mias)?.some(x => PENDIENTES.includes(x.estado)))) subirCola(); }, 20000);
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('sw.js');

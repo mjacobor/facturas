@@ -5,14 +5,19 @@ export const sesion = {
   get: () => JSON.parse(localStorage.getItem('sesion') || 'null'),
   set: v => (v ? localStorage.setItem('sesion', JSON.stringify(v)) : localStorage.removeItem('sesion')),
 };
+const subidas = new Set();
+/** Corta las subidas a medias: tras una pausa larga del iPhone suelen quedar colgadas. El servidor no repite lo que ya recibió. */
+export const cortarSubidas = () => subidas.forEach(c => c.abort());
 /** Lanza Error con .codigo; 'red' significa que no hubo respuesta y conviene reintentar. */
 export async function api(accion, datos = {}) {
-  let r;
+  let r; const c = new AbortController(), reloj = setTimeout(() => c.abort(), 90000), sube = accion === 'foto' || accion === 'enviar';
+  if (sube) subidas.add(c);
   try {
     // Sin cabeceras propias: Apps Script no responde a la verificación previa (CORS) que provocarían.
-    const h = await fetch(API, { method: 'POST', body: JSON.stringify({ accion, sesion: sesion.get()?.sesion, ...datos }), signal: AbortSignal.timeout(90000) });
+    const h = await fetch(API, { method: 'POST', body: JSON.stringify({ accion, sesion: sesion.get()?.sesion, ...datos }), signal: c.signal });
     r = await h.json();
   } catch (_) { throw Object.assign(new Error('No hay conexión con el servidor.'), { codigo: 'red' }); }
+  finally { clearTimeout(reloj); subidas.delete(c); }
   if (r.ok) return r;
   if (r.codigo === 'sesion') { sesion.set(null); dispatchEvent(new Event('sin-sesion')); }
   throw Object.assign(new Error(r.error), { codigo: r.codigo });
