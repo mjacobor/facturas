@@ -119,6 +119,7 @@ async function refrescar() {
     localStorage.setItem('lista', JSON.stringify(datos)); } catch (e) { if (e.codigo === 'red') sinRed = true; }
   if (quieta || ruta.v === 'nueva') pintarBarra(); else pintar(true);
   if (ruta.v === 'mias' && mesAbierto && !delMes(mesAbierto)) traerMes(mesAbierto).catch(() => {});
+  if (ruta.v === 'todas' && mesEquipo && cuantasReg(mesEquipo) !== registradas.get(mesEquipo)?.length) traerRegistradas(mesEquipo).catch(() => {});
   adelantar();
 }
 async function actualizar() {
@@ -401,7 +402,7 @@ async function adelantar() {
   try { for (const x of [...(datos.revision || []).slice(0, 10), ...datos.mias.slice(0, 6)]) for (const f of x.fotos) { if (document.hidden || sesion.get()?.sesion !== quien) return; await vistaDe(x.id, f).catch(() => {}); } }
   finally { adelantando = false; }
 }
-function olvidar() { datos = null; localStorage.removeItem('lista'); listas.forEach(u => URL.revokeObjectURL(u)); listas.clear(); vistas.clear(); archivos.clear(); mesAbierto = ''; guardadas.vaciar(); }
+function olvidar() { datos = null; localStorage.removeItem('lista'); listas.forEach(u => URL.revokeObjectURL(u)); listas.clear(); vistas.clear(); archivos.clear(); registradas.clear(); mesAbierto = mesEquipo = ''; guardadas.vaciar(); }
 /** La foto se abre encima de la app. Se arrastra a cualquier lado para salir; dos toques o pellizcar la acercan. */
 function ampliar(img) {
   if (!img) return;
@@ -474,7 +475,7 @@ function botonEliminar(x) {
     h('label', { class: 'campo' }, 'Razón, la ven los administradores', razon), h('button', { class: 'borde peligro', onclick: hacer('eliminar', () => ({ razon: razon.value }), 'Eliminada.') }, 'Eliminar factura')];
 }
 function vistaDetalle() {
-  const x = datos?.mias.find(y => y.id === ruta.id) || datos?.todos?.find(y => y.id === ruta.id) || (ruta.mes && archivos.get(ruta.mes)?.find(y => y.id === ruta.id));
+  const x = datos?.mias.find(y => y.id === ruta.id) || datos?.todos?.find(y => y.id === ruta.id) || (ruta.mes && archivos.get(ruta.mes)?.find(y => y.id === ruta.id)) || (ruta.de === 'todas' && [...registradas.values()].flat().find(y => y.id === ruta.id));
   if (!x) buscarEnArchivo(ruta).catch(() => {});
   if (!x) return [h('h1', null, 'Factura'), h('p', { class: 'sub' }, datos && ruta.fin === JSON.stringify(datos.archivo || []) ? 'No se encuentra esa factura.' : 'Cargando…'), h('button', { class: 'texto', onclick: () => ir('mias') }, 'Ver mis facturas')];
   const mezcla = /comprobantes distintos/.test(x.razon);
@@ -501,17 +502,34 @@ function demora(iso) {
   const dias = Math.round((new Date(fecha8601(new Date()) + 'T12:00') - new Date(fecha8601(iso) + 'T12:00')) / 864e5);
   return dias < 1 ? 'desde hoy' : dias === 1 ? 'desde ayer' : `desde hace ${dias} días`;
 }
+// Las registradas de todo el equipo, por mes. Cada mes se pide al abrirlo y otra vez si cambió la cantidad.
+const registradas = new Map(), cuantasReg = mes => datos?.registradas?.find(x => x.mes === mes)?.n;
+let mesEquipo = '';
+async function traerRegistradas(mes) {
+  registradas.set(mes, (await api('registradas', { mes })).facturas); if (ruta.v === 'todas' && mesEquipo === mes) pintar(true);
+}
+function alternarRegistradas(mes) {
+  const lugar = () => document.getElementById('reg-' + mes)?.getBoundingClientRect().top ?? 0, antes = lugar();
+  mesEquipo = mesEquipo === mes ? '' : mes; pintar(); scrollBy(0, lugar() - antes);
+  if (mesEquipo && registradas.get(mes)?.length !== cuantasReg(mes)) traerRegistradas(mes).catch(e => { if (mesEquipo === mes && !registradas.has(mes)) { mesEquipo = ''; pintar(); } decir(e.message); });
+}
 function vistaTodas() {
   const t = (datos?.todos || []).filter(x => x.estado !== 'Registrada' || x.problema), de = es => t.filter(x => es.includes(x.estado)), abrirla = x => ir(x.estado === 'En revisión' ? 'revisar' : 'detalle', { id: x.id, de: 'todas' });
   const carta = x => tarjeta({ ...x, estado: rotulo(x.estado), razon: x.razon || (x.problema && tuvo(x)), por: x.mia ? '' : x.por, tuya: x.mia }, () => abrirla(x), !CERRADAS.some(([, es]) => es.includes(x.estado)) && demora(x.actualizado));
   const pendientes = GRUPOS.map(([n, es]) => [n, de(es).sort((a, b) => a.actualizado.localeCompare(b.actualizado))]).filter(g => g[1].length);
   return [titulo('Todo el equipo'), h('p', { class: 'sub' }, sinRed ? 'Sin conexión. Esto es lo último que se cargó.' : pendientes.length ? 'Primero, lo que lleva más tiempo esperando.' : 'No hay nada pendiente.'),
     pendientes.map(([n, xs]) => [h('h2', null, `${n} (${xs.length})`), xs.map(carta)]),
-    h('h2', null, 'Resueltas'), CERRADAS.map(([n, es]) => {
+    datos?.registradas?.length > 0 && [h('h2', null, 'Registradas'), datos.registradas.map(({ mes, n }) => {
+      const abierto = mesEquipo === mes, xs = abierto && registradas.get(mes);
+      return h('section', { class: 'mes' }, h('button', { class: 'tarjeta', id: 'reg-' + mes, 'aria-expanded': String(abierto), onclick: () => alternarRegistradas(mes) },
+        h('div', { class: 'arriba' }, h('b', null, nombreMes(mes)), h('span', { class: 'chico' }, cuantas(n), dibujo('M6 9l6 6 6-6')))),
+        abierto && h('div', { class: 'delmes' }, xs ? ordenar(xs).map(carta) : h('p', { class: 'sub', role: 'status' }, 'Cargando…')));
+    })],
+    h('h2', null, datos?.registradas ? 'Con problemas, ya resueltas' : 'Resueltas'), CERRADAS.map(([n, es]) => {
       const xs = de(es).sort((a, b) => b.actualizado.localeCompare(a.actualizado)), abierto = grupoAbierto === n;
       return xs.length > 0 && h('section', { class: 'mes' }, h('button', { class: 'tarjeta', 'aria-expanded': String(abierto), onclick: () => { grupoAbierto = abierto ? '' : n; pintar(); } },
         h('div', { class: 'arriba' }, h('b', null, n), h('span', { class: 'chico' }, cuantas(xs.length), dibujo('M6 9l6 6 6-6')))), abierto && h('div', { class: 'delmes' }, xs.map(carta)));
-    }), h('p', { class: 'chico' }, 'Las que tuvieron un problema, durante 60 días desde que se cerraron. Las registradas sin problemas están en la hoja.')];
+    }), h('p', { class: 'chico' }, 'Las que tuvieron un problema, durante 60 días desde que se cerraron.' + (datos?.registradas ? '' : ' Las registradas sin problemas están en la hoja.'))];
 }
 
 // ---------- Revisión y equipo (administrador) ----------
