@@ -304,7 +304,7 @@ const color = e => (e === 'Registrada' ? 'ok' : [FOTO, 'En revisión'].includes(
 const sello = e => h('span', { class: 'sello ' + color(e) }, e);
 function tarjeta(x, clic, desde) {
   return h('button', { class: 'tarjeta', onclick: clic }, h('div', { class: 'arriba' }, h('b', null, x.empresa || 'Subida el ' + fecha(x.creado)), h('span', { class: 'monto' }, monto(x.total))),
-    h('div', { class: 'chico' }, [x.fecha ? 'Factura del ' + breve(x.fecha) : PENDIENTES.includes(x.estado) && 'La fecha de la factura aparece al validarla', x.empresa && 'Subida ' + cuando(x.creado), !x.empresa && x.nota, x.tuya ? 'La subiste tú' : x.por && 'La subió ' + x.por].filter(Boolean).join(' · ')), h('div', { class: 'linea' }, sello(x.estado), desde && h('span', { class: 'chico' }, desde)), x.razon && h('p', { class: 'razon' }, x.razon));
+    h('div', { class: 'chico' }, [x.fecha ? 'Factura del ' + breve(x.fecha) : PENDIENTES.includes(x.estado) && 'La fecha de la factura aparece al validarla', x.empresa && 'Subida ' + cuando(x.creado), x.tuya ? 'La subiste tú' : x.por && 'La subió ' + x.por].filter(Boolean).join(' · ')), h('div', { class: 'linea' }, sello(x.estado), desde && h('span', { class: 'chico' }, desde)), x.razon && h('p', { class: 'razon' }, x.razon), x.nota && h('p', { class: 'razon' }, 'Nota: ' + x.nota));
 }
 // ---------- Archivo por mes ----------
 // Desde el día 16, lo ya resuelto del mes anterior (según la fecha de la factura) sale de la lista principal.
@@ -474,6 +474,18 @@ function botonEliminar(x) {
   return [h('h2', null, 'Eliminar'), h('p', { class: 'chico' }, 'Si está repetida o ya no hace falta. No cambia la hoja ni envía avisos. Se conserva 60 días en Equipo.'),
     h('label', { class: 'campo' }, 'Razón, la ven los administradores', razon), h('button', { class: 'borde peligro', onclick: hacer('eliminar', () => ({ razon: razon.value }), 'Eliminada.') }, 'Eliminar factura')];
 }
+/** Pasar una factura con problemas a otra persona. `nota` da lo escrito en Revisión, para no perderlo. */
+function asignar(x, nota) {
+  const otras = (datos?.personas || []).filter(p => p.nombre !== (x.por || datos.nombre));
+  if (!otras.length || ![FOTO, 'En revisión', 'Rechazada', 'Duplicada', 'Descartada'].includes(x.estado)) return false;
+  const s = h('select', { onchange: () => { if (ruta.v === 'detalle') quieta = !!s.value; } }, h('option', { value: '' }, 'Elige una persona'), otras.map(p => h('option', { value: p.id }, p.nombre)));
+  return [h('h2', null, 'Asignar'), h('p', { class: 'chico' }, 'Pasa a «Mis facturas» de esa persona, con la razón y la nota, y le llega un aviso.'), h('label', { class: 'campo' }, 'Persona', s),
+    h('button', { class: 'borde', onclick: accion(async () => {
+      const a = otras.find(p => p.id === s.value); if (!a) throw Error('Elige a quién asignarla.');
+      await api('asignar', { envio: x.id, persona: a.id, ...(nota && { nota_factura: nota() }) });
+      datos.mias = datos.mias.filter(y => y.id !== x.id); decir('Asignada a ' + a.nombre + '.'); ir(atras()); refrescar();
+    }) }, 'Asignar factura')];
+}
 function vistaDetalle() {
   const x = datos?.mias.find(y => y.id === ruta.id) || datos?.todos?.find(y => y.id === ruta.id) || (ruta.mes && archivos.get(ruta.mes)?.find(y => y.id === ruta.id)) || (ruta.de === 'todas' && [...registradas.values()].flat().find(y => y.id === ruta.id));
   if (!x) buscarEnArchivo(ruta).catch(() => {});
@@ -488,7 +500,7 @@ function vistaDetalle() {
     }) }, 'Tomar otra foto'),
     x.estado === FOTO && !ajena && !mezcla && h('button', { class: 'borde aparte', onclick: accion(async () => { await api('enviar', { envio: x.id, fotos: x.fotos, nota: x.nota || '' }); decir('Volvió a la cola con las mismas fotos.'); ir('mias'); refrescar(); }) }, 'Reintentar con las mismas fotos'),
     x.fotos.length > 1 && !ajena && [...PENDIENTES, 'En revisión', 'Eliminada'].every(e => e !== x.estado) && h('button', { class: (mezcla ? 'fuerte' : 'borde') + ' aparte', onclick: accion(() => separarEnviada(x)) }, 'Separar en facturas distintas'),
-    visor(x), h('div', { class: 'nota' }, h('dl', null, [['Fecha', fecha(x.fecha)], ['NCF', x.ncf], ['Total', monto(x.total)], ['Enviada', cuando(x.creado)], ['La subió', x.por], ['Nota', x.nota]].filter(p => p[1]).map(p => [h('dt', null, p[0]), h('dd', null, p[1])]))), botonEliminar(x)];
+    visor(x), h('div', { class: 'nota' }, h('dl', null, [['Fecha', fecha(x.fecha)], ['NCF', x.ncf], ['Total', monto(x.total)], ['Enviada', cuando(x.creado)], ['La subió', x.asignada ? '' : x.por], ['La tiene', x.asignada && x.por], ['La asignó', x.asignada], ['Nota', x.nota]].filter(p => p[1]).map(p => [h('dt', null, p[0]), h('dd', null, p[1])]))), asignar(x), botonEliminar(x)];
 }
 
 // ---------- Todo el equipo (administrador) ----------
@@ -545,19 +557,20 @@ function vistaRevisar() {
   const o = x.datos, c = {}, campo = (k, t, a = {}) => h('label', { class: 'campo' }, t, c[k] = h('input', { value: o[k] ?? '', autocomplete: 'off', ...a })), num = { inputmode: 'decimal' };
   const lista = (t, ops, val) => { const s = h('select', null, ops.map(v => h('option', { value: v }, v || 'Elige una'))); s.value = val; return [s, h('label', { class: 'campo' }, t, s)]; };
   const cats = datos.categorias || [], [cat, $cat] = lista('Categoría', ['', ...new Set([...cats, o.categoria].filter(Boolean))], o.categoria || ''), [val, $val] = lista('Validación', VALIDACIONES, /no encontrado/i.test(x.razon) ? 'No encontrado' : /DGII la confirma|Falta confirmar la categoría|Los montos no cuadran/.test(x.razon) ? 'Validado' : 'No Validado');
-  const razon = h('input', { placeholder: 'Ej.: pide una nueva al proveedor', maxlength: 300 }), nota = h('input', { maxlength: 300, placeholder: 'Se agrega a la columna Notas' });
+  const razon = h('input', { placeholder: 'Ej.: pide una nueva al proveedor', maxlength: 300 }), nota = h('input', { value: x.nota || '', maxlength: 300, placeholder: 'Se agrega a la columna Notas' });
+  const escrito = () => ({ datos: { ...Object.fromEntries(Object.entries(c).map(([k, i]) => [k, i.value.trim()])), categoria: cat.value }, nota: nota.value.trim(), nota_factura: nota.value.trim() });
   const decidir = (decision, mas, dicho) => accion(async () => { await api('decidir', { envio: x.id, decision, ...mas() }); decir(dicho); datos.revision = datos.revision.filter(y => y !== x); if (datos.todos) datos.todos = datos.todos.filter(y => y.id !== x.id); ir(atras()); refrescar(); });
   const copiar = t => h('button', { class: 'borde', onclick: accion(async () => { await navigator.clipboard.writeText(t); decir('Copiado: ' + t); }) }, t);
-  return [botonVolver(), h('h1', null, o.empresa || 'Factura'), h('p', { class: 'chico' }, `La subió ${x.por} ${cuando(x.creado)}` + (x.nota ? `. Nota: ${x.nota}` : '')),
+  return [botonVolver(), h('h1', null, o.empresa || 'Factura'), h('p', { class: 'chico' }, x.asignada ? `La tiene ${x.por}. La asignó ${x.asignada}` : `La subió ${x.por} ${cuando(x.creado)}`),
     h('div', { class: 'nota' }, h('p', null, x.razon)), visor(x),
     x.confirmar && [h('h2', null, 'Confirmar en la DGII'), h('p', { class: 'chico' }, 'Toca un dato para copiarlo y pégalo en la página oficial. Si aparece como válida, elige "Validado" abajo.'),
       h('div', { class: 'pila' }, [o.rnc_emisor, o.ncf, o.codigo_seguridad].filter(Boolean).map(copiar), h('a', { class: 'boton', href: PAGINA_DGII, target: '_blank', rel: 'noopener' }, 'Abrir página de la DGII'))],
-    h('h2', null, 'Datos'), campo('empresa', 'Proveedor'), h('div', { class: 'fila' }, campo('fecha', 'Fecha', { type: 'date' }), campo('rnc_emisor', 'RNC', { inputmode: 'numeric' })), campo('ncf', 'NCF o e-NCF', { autocapitalize: 'characters' }),
+    h('h2', null, 'Datos'), campo('empresa', 'Proveedor'), h('div', { class: 'fila' }, campo('fecha', 'Fecha', { type: 'date' }), campo('rnc_emisor', 'RNC', { inputmode: 'numeric' })), campo('ncf', 'NCF o e-NCF', { autocapitalize: 'characters' }), x.confirmar && /^E/.test(o.ncf || '') && campo('codigo_seguridad', 'Código de seguridad', { autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false' }),
     h('div', { class: 'fila' }, campo('monto_total', 'Total', num), campo('monto_bruto', 'Bruto', num)), h('div', { class: 'fila' }, campo('itbis', 'ITBIS', num), campo('propina_legal', '% de Ley', num)),
     campo('descripcion', 'Descripción'), $cat, $val, h('label', { class: 'campo' }, 'Nota (opcional)', nota),
-    h('div', { class: 'pila' }, h('button', { class: 'fuerte', onclick: decidir('aprobar', () => ({ datos: { ...Object.fromEntries(Object.entries(c).map(([k, i]) => [k, i.value.trim()])), categoria: cat.value }, validacion: val.value, nota: nota.value }), 'Registrada en la hoja.') }, 'Aprobar y registrar'),
-      h('button', { class: 'borde', onclick: decidir('reconsultar', () => ({}), 'Volvió a la cola.') }, 'Consultar de nuevo')),
-    h('h2', null, 'Descartar'), h('label', { class: 'campo' }, 'Razón, se le envía a quien la subió', razon), h('button', { class: 'borde peligro', onclick: decidir('descartar', () => ({ razon: razon.value }), 'Descartada.') }, 'Descartar factura'), botonEliminar(x)];
+    h('div', { class: 'pila' }, h('button', { class: 'fuerte', onclick: decidir('aprobar', () => ({ ...escrito(), validacion: val.value }), 'Registrada en la hoja.') }, 'Aprobar y registrar'),
+      h('button', { class: 'borde', onclick: decidir('reconsultar', escrito, datos.personas ? 'Volvió a la cola con tus cambios.' : 'Volvió a la cola.') }, 'Consultar de nuevo')),
+    h('h2', null, 'Descartar'), h('label', { class: 'campo' }, 'Razón, se le envía a quien la subió', razon), h('button', { class: 'borde peligro', onclick: decidir('descartar', () => ({ razon: razon.value, nota_factura: nota.value.trim() }), 'Descartada.') }, 'Descartar factura'), asignar(x, () => nota.value.trim()), botonEliminar(x)];
 }
 function vistaFallas() {
   const caja = h('div', { role: 'status' }, h('p', { class: 'sub' }, 'Cargando…'));
